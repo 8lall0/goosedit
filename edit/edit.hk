@@ -38,13 +38,22 @@ struct step {
 
 // Editor is an open text with its carets.
 struct Editor {
-    Doc    text.Doc
-    Sels   []Sel // in order and apart, never none
-    done   []step
-    undone []step
-    group  i64
-    typing bool // the last step was typing, and more typing joins it
-    saved  i64  // how many steps were done when it was saved, -1: gone
+    Doc     text.Doc
+    Sels    []Sel // in order and apart, never none
+    done    []step
+    undone  []step
+    group   i64
+    typing  bool // the last step was typing, and more typing joins it
+    touched i64  // the first place changed since Touched was asked
+    saved   i64  // how many steps were done when it was saved, -1: gone
+}
+
+// Touched is the first place changed since it was last asked, the largest i64
+// when none was.
+func (e mut Editor) Touched() i64 {
+    let at = e.touched
+    e.touched = 0x7fffffffffffffff
+    return at
 }
 
 // New edits doc, the caret at its start.
@@ -63,7 +72,10 @@ func (e mut Editor) Saved() {
     e.typing = false
 }
 
-func swap(d mut text.Doc, changes []change, back bool) {
+func swap(d mut text.Doc, touched mut i64, changes []change, back bool) {
+    if len(changes) > 0 {
+        touched = min(touched, changes[0].at)
+    }
     if back {
         // the last first: the places before it still hold
         let mut shift = 0
@@ -400,7 +412,7 @@ func (e mut Editor) apply(changes own []change, typed bool) {
         append(mut after, Sel{ Anchor: at, Head: at, want: -1 })
         shift += len(c.new) - len(c.old)
     }
-    swap(mut e.Doc, changes, false)
+    swap(mut e.Doc, mut e.touched, changes, false)
     if e.saved > len(e.done) {
         e.saved = -1
     }
@@ -465,7 +477,7 @@ func (e mut Editor) Undo() {
         let last = len(e.done) - 1
         let s = clone(e.done[last])
         truncate(mut e.done, last)
-        swap(mut e.Doc, s.changes, true)
+        swap(mut e.Doc, mut e.touched, s.changes, true)
         e.Sels = clone(s.before)
         append(mut e.undone, s)
     }
@@ -483,7 +495,7 @@ func (e mut Editor) Redo() {
         let last = len(e.undone) - 1
         let s = clone(e.undone[last])
         truncate(mut e.undone, last)
-        swap(mut e.Doc, s.changes, false)
+        swap(mut e.Doc, mut e.touched, s.changes, false)
         e.Sels = clone(s.after)
         append(mut e.done, s)
     }

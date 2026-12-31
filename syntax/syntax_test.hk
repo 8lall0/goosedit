@@ -1,0 +1,35 @@
+module syntax
+
+import "fmt"
+import "strings"
+import "testing"
+
+func show(line string, state u8) string {
+    let mut spans []Span
+    let b = []u8(line)
+    let end = Line(b, state, mut spans)
+    let mut out = ""
+    for s in spans {
+        let w, _ = string(b[s.From:s.To])
+        out += strings.TrimPrefix(fmt.Sprintf("%v:%v ", s.Kind, w), "syntax.")
+    }
+    return out + str(end)
+}
+
+func TestLine(t mut testing.T) {
+    let cases = []string{
+        "func f(x i64) { // hi", "Keyword:func Call:f Type:i64 Comment:// hi 0",
+        "let s = \"a\\\"b\" + `raw", "Keyword:let Text:\"a\\\"b\" Text:`raw 2",
+        "x.match = 0x1F + 2.5 /* a */ y", "Number:0x1F Number:2.5 Comment:/* a */ 0",
+        "\"open \\", "Text:\"open \\ 0",
+        "for i in 0..n {", "Keyword:for Keyword:in Number:0 0",
+    }
+    for let mut i = 0; i < len(cases); i += 2 {
+        if show(cases[i], Code) != cases[i + 1] {
+            t.Errorf("%v\n got %v\nwant %v", cases[i], show(cases[i], Code), cases[i + 1])
+        }
+    }
+    if show("end` x", InRaw) != "Text:end` 0" || show("still", InComment) != "Comment:still 1" {
+        t.Errorf("%v, %v", show("end` x", InRaw), show("still", InComment))
+    }
+}
