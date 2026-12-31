@@ -17,17 +17,6 @@ import "unicode"
 import "unicode/utf8"
 import "x11"
 
-// colors are 0xAABBGGRR
-let Comment u32 = 0xff7e7468
-let Text u32 = 0xff8fcf9f
-let Number u32 = 0xff7fb4f0
-let Keyword u32 = 0xffe0a07a
-let Type u32 = 0xffd0c36c
-let Call u32 = 0xff8fd4ec
-let Wrong u32 = 0xff6a6af0
-
-let Match u32 = 0x5046a8d8 // behind what Find finds
-
 // what Alt+C, Alt+W and Alt+R turn on and off, in pattern.How's order
 let Hows = [3]string{"Aa", "word", ".*"}
 
@@ -58,7 +47,7 @@ struct Command {
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [58]Command{
+let AllCommands = [59]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
@@ -106,6 +95,7 @@ let AllCommands = [58]Command{
     Command{ name: "Bigger text", keys: "Ctrl++", sym: '+', mods: ctrl, menu: 4, line: true },
     Command{ name: "Smaller text", keys: "Ctrl+-", sym: '-', mods: ctrl, menu: 4 },
     Command{ name: "Usual size", keys: "Ctrl+0", sym: '0', mods: ctrl, menu: 4 },
+    Command{ name: "Light or dark", keys: "Ctrl+Shift+Y", sym: 'Y', mods: ctrl | shift, menu: 4 },
     Command{ name: "Go to file", keys: "Ctrl+P", sym: 'p', mods: ctrl, menu: 5 },
     Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl, menu: 5 },
     Command{ name: "Go to a declaration", keys: "Ctrl+R", sym: 'r', mods: ctrl, menu: 5 },
@@ -508,33 +498,33 @@ func (v mut View) colored(line []u8, i i64, x f64, y f64, w f64, u mut ui.Ui) {
     let _ = syntax.Line(v.pages[v.at].lang, line, state, mut v.spans)
     let mut paint []ui.Span
     for s in v.spans {
-        append(mut paint, ui.Span{ From: s.From, To: s.To, Color: colorOf(s.Kind) })
+        append(mut paint, ui.Span{ From: s.From, To: s.To, Color: colorOf(s.Kind, u.Look) })
     }
-    u.Colored(line, x, y, w, ui.Ink, paint)
+    u.Colored(line, x, y, w, u.Look.Ink, paint)
 }
 
-func colorOf(k syntax.Kind) u32 {
+func colorOf(k syntax.Kind, l ui.Look) u32 {
     match k {
         syntax.Kind.Comment {
-            return Comment
+            return l.Comment
         }
         syntax.Kind.Text {
-            return Text
+            return l.Text
         }
         syntax.Kind.Number {
-            return Number
+            return l.Number
         }
         syntax.Kind.Keyword {
-            return Keyword
+            return l.Keyword
         }
         syntax.Kind.Type {
-            return Type
+            return l.Type
         }
         syntax.Kind.Call {
-            return Call
+            return l.Call
         }
         else {
-            return ui.Ink
+            return l.Ink
         }
     }
 }
@@ -550,7 +540,7 @@ func (v mut View) build(u mut ui.Ui) bool {
         whole = v.half(false, mut u)
         v.at = at
         let side = v.sideW()
-        u.Box(side + math.Floor((w - side) / 2.0) - 1.0, v.barH(), 1.0, v.h, ui.Faint)
+        u.Box(side + math.Floor((w - side) / 2.0) - 1.0, v.barH(), 1.0, v.h, u.Look.Faint)
     }
     whole = v.half(true, mut u) && whole
     if v.panel.open {
@@ -564,25 +554,25 @@ func (v mut View) build(u mut ui.Ui) bool {
         let mut r = u.Window()
         let bar = r.Bottom(v.lineH + 10.0)
         u.Area("bar", -1, bar)
-        u.Fill(bar, ui.Now)
+        u.Fill(bar, u.Look.Now)
         let mut left = w - ui.Pad
         if v.finding() {
             for i, name in Hows {
                 left -= f64(len(name) + 2) * v.cell
                 let b = ui.Rect{ X: left, Y: bar.Y + 3.0, W: f64(len(name) + 2) * v.cell - 3.0, H: v.lineH + 4.0 }
-                let mut ink = ui.Faint
+                let mut ink = u.Look.Faint
                 if [3]bool{v.how.Case, v.how.Word, v.how.Re}[i] {
-                    u.Fill(b, ui.Mark)
-                    ink = ui.Ink
+                    u.Fill(b, u.Look.Mark)
+                    ink = u.Look.Ink
                 }
                 u.Text([]u8(name), b.X + v.cell - 1.5, bar.Y + 5.0, w, ink)
                 u.Area("how", i, b)
             }
             let mut told = clone(v.count)
-            let mut ink = ui.Faint
+            let mut ink = u.Look.Faint
             if v.lost {
                 told = "not found"
-                ink = Wrong
+                ink = u.Look.Wrong
             }
             left -= f64(len(told) + 1) * v.cell
             u.Text([]u8(told), left, bar.Y + 5.0, w, ink)
@@ -591,18 +581,18 @@ func (v mut View) build(u mut ui.Ui) bool {
         u.Field("field", ui.Rect{ X: ui.Pad, Y: bar.Y + 5.0, W: left - ui.Pad, H: v.lineH }, v.prompt, v.field)
     } else {
         let mut note = clone(v.note)
-        let mut ink = ui.Caret
+        let mut ink = u.Look.Caret
         if note == "" {
-            note, ink = v.wrong()
+            note, ink = v.wrong(u.Look)
         }
         let y = v.h - v.lineH - 10.0
-        u.Box(0.0, y, w, v.lineH + 10.0, ui.Now)
+        u.Box(0.0, y, w, v.lineH + 10.0, u.Look.Now)
         let state = v.state()
         let x = w - ui.Pad - f64(edit.Width([]u8(state))) * v.cell
         if note != "" {
             u.Text([]u8(note), ui.Pad, y + 5.0, x - v.cell, ink)
         }
-        u.Text([]u8(state), x, y + 5.0, w, ui.Faint)
+        u.Text([]u8(state), x, y + 5.0, w, u.Look.Faint)
     }
     if v.choosing() {
         v.chooser(mut u)
@@ -679,7 +669,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
             continue
         }
         let line = v.pages[v.at].ed.Doc.LineOf(s.Head)
-        u.Box(x0, math.Floor(f64(line) * v.lineH + shift), w - x0, v.lineH, ui.Now)
+        u.Box(x0, math.Floor(f64(line) * v.lineH + shift), w - x0, v.lineH, u.Look.Now)
     }
     u.Unclip()
     u.Clip(ui.Rect{ X: edge - ui.Pad / 2.0, Y: area.Y, W: textEnd - edge + ui.Pad / 2.0, H: h })
@@ -695,7 +685,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
             if s.To() > end {
                 b++ // the line's end is selected too
             }
-            u.Box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, ui.Mark)
+            u.Box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, u.Look.Mark)
         }
     }
     if v.prompt == Find || v.prompt == Replace || v.prompt == With {
@@ -704,7 +694,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
             let a = v.pages[v.at].ed.Column(m[0])
             let b = v.pages[v.at].ed.Column(min(m[1], v.pages[v.at].ed.Doc.End(line)))
             let r = ui.Rect{ X: left + f64(a) * v.cell, Y: math.Floor(f64(line) * v.lineH + shift), W: f64(b - a) * v.cell, H: v.lineH }
-            u.Fill(r, Match)
+            u.Fill(r, u.Look.Match)
         }
     }
     if len(sels) == 1 {
@@ -712,7 +702,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
         for at in [2]i64{one, two} {
             if at >= from && at < to {
                 let x = left + f64(v.pages[v.at].ed.Column(at)) * v.cell
-                u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(at)) * v.lineH + shift) + v.lineH - 2.0, v.cell, 2.0, ui.Caret)
+                u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(at)) * v.lineH + shift) + v.lineH - 2.0, v.cell, 2.0, u.Look.Caret)
             }
         }
     }
@@ -724,13 +714,13 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
         if v.pages[v.at].lang > 0 {
             v.colored(line, i, left, y, w, mut u)
         } else {
-            u.Text(line, left, y, w, ui.Ink)
+            u.Text(line, left, y, w, u.Look.Ink)
         }
     }
     for s in sels {
         if focus && s.Head >= from && s.Head <= to {
             let x = left + f64(v.pages[v.at].ed.Column(s.Head)) * v.cell
-            u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, ui.Caret)
+            u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, u.Look.Caret)
         }
     }
     v.underline(left, first, last, shift, mut u)
@@ -738,7 +728,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
     u.Clip(area)
     for i in first..last {
         let num = str(i + 1)
-        u.Text([]u8(num), x0 + ui.Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, v.inkOf(i))
+        u.Text([]u8(num), x0 + ui.Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, v.inkOf(i, u.Look))
     }
     if v.map {
         v.small(ui.Rect{ X: textEnd, Y: area.Y, W: w - textEnd, H: h }, mut u)
@@ -778,7 +768,7 @@ func (v mut View) small(r ui.Rect, u mut ui.Ui) {
     u.Clip(r)
     let first = v.mapTop(r.H)
     let last = min(first + i64(r.H / SmallLine) + 1, v.pages[v.at].ed.Doc.Lines())
-    u.Box(r.X, r.Y + (v.pages[v.at].top / v.lineH - f64(first)) * SmallLine, r.W, v.room() / v.lineH * SmallLine, ui.Now)
+    u.Box(r.X, r.Y + (v.pages[v.at].top / v.lineH - f64(first)) * SmallLine, r.W, v.room() / v.lineH * SmallLine, u.Look.Now)
     let starts = v.pages[v.at].ed.Doc.Starts(first, last)
     let cols = i64(r.W)
     for i in 0..last - first {
@@ -802,9 +792,9 @@ func (v mut View) small(r ui.Rect, u mut ui.Ui) {
             for span < len(v.spans) && v.spans[span].To <= from {
                 span++
             }
-            let mut ink = ui.Ink
+            let mut ink = u.Look.Ink
             if span < len(v.spans) && v.spans[span].From <= from {
-                ink = colorOf(v.spans[span].Kind)
+                ink = colorOf(v.spans[span].Kind, u.Look)
             }
             u.Box(r.X + f64(from), r.Y + f64(i) * SmallLine, f64(to - from), 1.0, ink & 0xffffff | 0x80000000)
             from = to
@@ -825,31 +815,31 @@ func (v View) marked(line i64) i64 {
     return found
 }
 
-func colorFor(p problems.Problem) u32 {
+func colorFor(p problems.Problem, l ui.Look) u32 {
     if p.Error {
-        return Wrong
+        return l.Wrong
     }
-    return ui.Caret
+    return l.Caret
 }
 
 // inkOf is the color of a line's number.
-func (v View) inkOf(line i64) u32 {
+func (v View) inkOf(line i64, l ui.Look) u32 {
     let i = v.marked(line)
     if i < 0 {
-        return ui.Faint
+        return l.Faint
     }
-    return colorFor(v.pages[v.at].marks[i])
+    return colorFor(v.pages[v.at].marks[i], l)
 }
 
 // wrong is what is said about the last caret's line.
-func (v View) wrong() (string, u32) {
+func (v View) wrong(l ui.Look) (string, u32) {
     let line = v.pages[v.at].ed.Doc.LineOf(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)
     let i = v.marked(line)
     if i < 0 {
-        return "", ui.Ink
+        return "", l.Ink
     }
     let first, _, _ = strings.Cut(v.pages[v.at].marks[i].Message, "\n")
-    return clone(first), colorFor(v.pages[v.at].marks[i])
+    return clone(first), colorFor(v.pages[v.at].marks[i], l)
 }
 
 // underline draws a line under what is wrong.
@@ -869,7 +859,7 @@ func (v mut View) underline(left f64, first i64, last i64, shift f64, u mut ui.U
                 to = edit.Width(b[:wordEnd(b, m.Col)]) // honk marks where a word starts
             }
         }
-        u.Box(left + f64(from) * v.cell, math.Floor(f64(m.Line + 1) * v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m))
+        u.Box(left + f64(from) * v.cell, math.Floor(f64(m.Line + 1) * v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m, u.Look))
     }
 }
 
@@ -997,10 +987,10 @@ func (v View) told(u mut ui.Ui) {
         y = v.tip.y + v.lineH
     }
     let r = ui.Rect{ X: max(min(v.tip.x, v.w - w - 4.0), 4.0), Y: y, W: w, H: h }
-    u.Fill(r.Inset(-1.0), ui.Faint)
-    u.Fill(r, ui.Side)
+    u.Fill(r.Inset(-1.0), u.Look.Faint)
+    u.Fill(r, u.Look.Side)
     for i in 0..n {
-        u.Text([]u8(v.tip.lines[i]), r.X + v.cell, r.Y + 4.0 + f64(i) * v.lineH, r.X + r.W, ui.Ink)
+        u.Text([]u8(v.tip.lines[i]), r.X + v.cell, r.Y + 4.0 + f64(i) * v.lineH, r.X + r.W, u.Look.Ink)
     }
 }
 
@@ -1076,17 +1066,17 @@ func (v mut View) unfold(i i64) {
 // menus draws the menu bar: "menus".
 func (v View) menus(u mut ui.Ui) {
     let bar = ui.Rect{ W: v.w, H: v.barH() }
-    u.Fill(bar, ui.Now)
+    u.Fill(bar, u.Look.Now)
     let mut x = 0.0
     for i, m in Menus {
         let w = f64(len(m) + 2) * v.cell
         let r = ui.Rect{ X: x, W: w, H: bar.H }
         if v.menu.open && v.menu.kind == i {
-            u.Fill(r, ui.Mark)
+            u.Fill(r, u.Look.Mark)
         }
-        u.Text([]u8(m), x + v.cell, 3.0, x + w, ui.Ink)
+        u.Text([]u8(m), x + v.cell, 3.0, x + w, u.Look.Ink)
         let letter = strings.IndexByte(strings.ToLower(m), Letters[i])
-        u.Box(x + f64(1 + letter) * v.cell, v.lineH + 1.0, v.cell, 1.0, ui.Faint)
+        u.Box(x + f64(1 + letter) * v.cell, v.lineH + 1.0, v.cell, 1.0, u.Look.Faint)
         u.Area("menus", i, r)
         x += w
     }
@@ -1108,14 +1098,14 @@ func (v View) choices(u mut ui.Ui) {
     let l = u.List("menu", r, n, tall, mut at)
     for i, c in items {
         let row = u.Row(l, i, i == v.menu.pick)
-        let mut ink = ui.Faint
+        let mut ink = u.Look.Faint
         if i == v.menu.pick {
-            ink = ui.Ink
+            ink = u.Look.Ink
         }
         if c.line {
-            u.Box(row.X, row.Y, w, 1.0, ui.Faint)
+            u.Box(row.X, row.Y, w, 1.0, u.Look.Faint)
         }
-        u.Text([]u8(c.name), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
+        u.Text([]u8(c.name), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Ink)
         u.Text([]u8(c.keys), row.X + w - ui.Pad - f64(len(c.keys)) * v.cell, row.Y + 2.0, row.X + w, ink)
     }
     u.EndList(l)
@@ -1125,18 +1115,18 @@ func (v View) choices(u mut ui.Ui) {
 func (v View) tabs(focus bool, u mut ui.Ui) {
     let bar = ui.Rect{ X: v.x0(), Y: v.barH(), W: v.x1() - v.x0(), H: v.y0() - v.barH() }
     u.Clip(bar)
-    u.Fill(bar, ui.Side)
+    u.Fill(bar, u.Look.Side)
     let mut x = v.tabStart()
     for i in 0..len(v.pages) {
         if v.pages[i].half != v.pages[v.at].half {
             continue
         }
         let r = ui.Rect{ X: x, Y: bar.Y, W: v.tabWidth(v.pages[i]), H: bar.H }
-        let mut ink = ui.Faint
+        let mut ink = u.Look.Faint
         if i == v.at {
-            u.Box(r.X, r.Y, r.W - 1.0, r.H, ui.Back)
+            u.Box(r.X, r.Y, r.W - 1.0, r.H, u.Look.Back)
             if focus || !v.split() {
-                ink = ui.Ink
+                ink = u.Look.Ink
             }
         }
         let mut sign = "×"
@@ -1144,7 +1134,7 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
             sign = "•"
         }
         u.Text([]u8(v.pages[i].title()), x + ui.Pad, r.Y + 6.0, x + r.W - 3.0 * v.cell, ink)
-        u.Text([]u8(sign), x + r.W - 1.6 * v.cell, r.Y + 6.0, v.w, ui.Faint)
+        u.Text([]u8(sign), x + r.W - 1.6 * v.cell, r.Y + 6.0, v.w, u.Look.Faint)
         u.Area("tab", i, r)
         u.Area("close", i, ui.Rect{ X: x + r.W - 2.0 * v.cell - 2.0, Y: r.Y, W: 2.0 * v.cell + 2.0, H: r.H })
         x += r.W
@@ -1155,15 +1145,15 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
 // sidebar draws the folder: "tree".
 func (v mut View) sidebar(u mut ui.Ui) {
     let r = ui.Rect{ Y: v.barH(), W: v.sideW(), H: max(v.h - v.barH() - v.lineH - 10.0, 0.0) }
-    u.Fill(r, ui.Side)
+    u.Fill(r, u.Look.Side)
     let l = u.List("tree", ui.Rect{ Y: r.Y + 6.0, W: r.W, H: max(r.H - 6.0, 0.0) }, len(v.tree.Entries), v.lineH, mut v.side)
     for i in l.First..l.Last {
         let e = clone(v.tree.Entries[i])
         let row = u.Row(l, i, e.Path == v.pages[v.at].file)
         let mut name = "  " + e.Name
-        let mut ink = ui.Ink
+        let mut ink = u.Look.Ink
         if e.Dir {
-            ink = Type
+            ink = u.Look.Type
             name = "+ " + e.Name
             if e.Open {
                 name = "- " + e.Name
@@ -1177,11 +1167,11 @@ func (v mut View) sidebar(u mut ui.Ui) {
 // hits draws the panel: "hit".
 func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
     let mut r = all
-    u.Fill(r, ui.Side)
+    u.Fill(r, u.Look.Side)
     u.Area("panel", -1, r)
     let head = r.Top(v.lineH + 4.0)
-    u.Fill(head, ui.Now)
-    u.Text([]u8(v.panel.title), head.X + ui.Pad, head.Y + 2.0, head.X + head.W - ui.Pad, ui.Ink)
+    u.Fill(head, u.Look.Now)
+    u.Text([]u8(v.panel.title), head.X + ui.Pad, head.Y + 2.0, head.X + head.W - ui.Pad, u.Look.Ink)
     if v.panel.follow {
         v.panel.at = f64(len(v.panel.rows)) * v.lineH
     }
@@ -1190,12 +1180,12 @@ func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
         let row = u.Row(l, i, i == v.panel.pick)
         let place = []u8(v.panel.rows[i].place)
         let mut x = row.X + ui.Pad
-        let mut ink = ui.Ink
+        let mut ink = u.Look.Ink
         if len(place) > 0 {
-            u.Text(place, x, row.Y, row.X + row.W, Type)
+            u.Text(place, x, row.Y, row.X + row.W, u.Look.Type)
             x += f64(edit.Width(place) + 2) * v.cell
         } else if v.panel.rows[i].file != "" {
-            ink = Type
+            ink = u.Look.Type
         }
         u.Text(v.panel.rows[i].text, x, row.Y, row.X + row.W, ink)
     }
@@ -1210,10 +1200,10 @@ func (v mut View) chooser(u mut ui.Ui) {
     r.H = min(r.H, tall * f64(max(len(v.found), 1) + 1) + 8.0)
     u.Panel("chooser", r)
     let head = r.Top(tall + 4.0)
-    u.Fill(head, ui.Now)
+    u.Fill(head, u.Look.Now)
     u.Field("field", ui.Rect{ X: head.X + ui.Pad, Y: head.Y + 4.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
     if len(v.found) == 0 {
-        u.Text([]u8("nothing"), r.X + ui.Pad, r.Y + 2.0, r.X + w, ui.Faint)
+        u.Text([]u8("nothing"), r.X + ui.Pad, r.Y + 2.0, r.X + w, u.Look.Faint)
         return
     }
     ui.Follow(v.pick, tall, r.H, mut v.foundAt)
@@ -1228,22 +1218,22 @@ func (v mut View) chooser(u mut ui.Ui) {
                     keys = c.keys
                 }
             }
-            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
-            u.Text([]u8(keys), row.X + w - ui.Pad - f64(len(keys)) * v.cell, row.Y + 2.0, row.X + w, ui.Faint)
+            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Ink)
+            u.Text([]u8(keys), row.X + w - ui.Pad - f64(len(keys)) * v.cell, row.Y + 2.0, row.X + w, u.Look.Faint)
             continue
         }
         if v.prompt == OpenAt {
             if path == "." {
-                u.Text([]u8("Open this folder"), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Caret)
+                u.Text([]u8("Open this folder"), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Caret)
             } else if strings.HasSuffix(path, "/") {
-                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, Type)
+                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Type)
             } else {
-                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
+                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
             }
             continue
         }
         if v.prompt == GoToSymbol {
-            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
+            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
             continue
         }
         let name = filepath.Base(path)
@@ -1251,8 +1241,8 @@ func (v mut View) chooser(u mut ui.Ui) {
         if dir == "." {
             dir = ""
         }
-        u.Text([]u8(name), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
-        u.Text([]u8(dir), row.X + ui.Pad + f64(edit.Width([]u8(name)) + 2) * v.cell, row.Y + 2.0, row.X + w - ui.Pad, ui.Faint)
+        u.Text([]u8(name), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
+        u.Text([]u8(dir), row.X + ui.Pad + f64(edit.Width([]u8(name)) + 2) * v.cell, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Faint)
     }
     u.EndList(l)
 }
@@ -1279,14 +1269,14 @@ func (v View) offer(left f64, shift f64, u mut ui.Ui) {
         y = line - tall - 2.0
     }
     let r = ui.Rect{ X: x, Y: y, W: w, H: tall }
-    u.Fill(r.Inset(-1.0), ui.Faint)
-    u.Fill(r, ui.Side)
+    u.Fill(r.Inset(-1.0), u.Look.Faint)
+    u.Fill(r, u.Look.Side)
     let mut at = 0.0
     let l = u.List("offer", r, len(items), v.lineH, mut at)
     for k, i in items {
         let row = u.Row(l, k, k == v.item)
-        u.Text([]u8(i.Label), x + v.cell, row.Y, x + w, ui.Ink)
-        u.Text([]u8(i.Detail), x + f64(names + 3) * v.cell, row.Y, x + w - v.cell, ui.Faint)
+        u.Text([]u8(i.Label), x + v.cell, row.Y, x + w, u.Look.Ink)
+        u.Text([]u8(i.Detail), x + f64(names + 3) * v.cell, row.Y, x + w - v.cell, u.Look.Faint)
     }
     u.EndList(l)
 }

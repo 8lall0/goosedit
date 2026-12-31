@@ -1001,6 +1001,14 @@ func (a mut App) command(sym i64, shift bool) bool {
             a.view.map = !a.view.map
             a.set("picture", fmt.Sprintf("%v", a.view.map))
         }
+        'Y' {
+            let mut theme = "light"
+            if a.u.Look.Back == ui.Light.Back {
+                theme = "dark"
+            }
+            a.u.Look = lookOf(theme)
+            a.set("theme", strconv.Quote(theme))
+        }
         ',' {
             let file, err = settings.File()
             let mut failed = err
@@ -1053,6 +1061,14 @@ func (a mut App) set(name string, value string) {
     }
 }
 
+// lookOf is the colors of that name.
+func lookOf(theme string) ui.Look {
+    if theme == "light" {
+        return ui.Light
+    }
+    return ui.Dark
+}
+
 // size makes the text that big, from now on.
 func (a mut App) size(size f64) {
     a.zoom(size)
@@ -1068,6 +1084,7 @@ func (a mut App) use() {
         return
     }
     a.view.map = s.Picture
+    a.u.Look = lookOf(s.Theme)
     if s.Size != a.u.Size {
         a.zoom(s.Size)
     }
@@ -2267,8 +2284,9 @@ func main() error {
     if serr != error.No {
         s = settings.Settings{ Size: 15.0, Indent: 4, Picture: true }
     }
-    let u, ?uerr = ui.Open(title, 1100, 760, s.Font, s.Size, os.Getenv("GOOSEDIT_CHECK") != "")
+    let mut u, ?uerr = ui.Open(title, 1100, 760, s.Font, s.Size, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = u.Win.Handles()
+    u.Look = lookOf(s.Theme)
     let view = View{ map: s.Picture, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
     let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
     if serr != error.No {

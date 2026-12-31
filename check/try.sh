@@ -101,6 +101,9 @@ printf 'a\n' > "$P/a.txt"; keys ctrl+shift+t wait:0.2 type:Q ctrl+s wait:0.2
 is "the closed tab again" "$P/a.txt" "Qa"
 keys middle:30,48 wait:0.2 ctrl+End type:c Return type:b Up ctrl+l ctrl+l F9 ctrl+Home ctrl+Return type:i ctrl+s wait:0.3
 is "the middle button closes a tab; lines sorted, and a new one" "$P/a.txt" $'Qa\ni\nb\nc'
+keys ctrl+shift+y wait:0.4
+grep -q '^theme = "light"' "$XDG_CONFIG_HOME/goosedit/settings.toml" && echo "ok   light colors" || { echo "FAIL light colors"; fail=1; }
+keys ctrl+shift+y wait:0.2
 ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"

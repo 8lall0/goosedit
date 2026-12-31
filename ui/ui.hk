@@ -5,7 +5,7 @@
 //     let l = u.List("files", r, len(files), u.LineH, mut scroll)
 //     for i in l.First..l.Last {
 //         let row = u.Row(l, i, i == chosen)
-//         u.Text([]u8(files[i]), row.X, row.Y, row.X + row.W, Ink)
+//         u.Text([]u8(files[i]), row.X, row.Y, row.X + row.W, u.Look.Ink)
 //     }
 //     u.EndList(l)
 //     let same, ?err = u.End()
@@ -28,15 +28,63 @@ import "thread"
 import "unicode/utf8"
 import "x11"
 
-// the colors, 0xAABBGGRR
-let Back u32 = 0xff221b17
-let Side u32 = 0xff1d1713
-let Now u32 = 0xff2a221d
-let Ink u32 = 0xffd4c8c0
-let Faint u32 = 0xff6e5f56
-let Mark u32 = 0xff5a4028
-let Caret u32 = 0xff66b8f0
-let Bar u32 = 0x60a09088
+// Look is the colors, 0xAABBGGRR.
+struct Look {
+    Back    u32
+    Side    u32 // lists and boxes
+    Now     u32 // the line of the caret, titles
+    Ink     u32
+    Faint   u32
+    Mark    u32 // selected
+    Caret   u32
+    Bar     u32
+    Match   u32 // behind what Find finds
+    Wrong   u32
+    Comment u32
+    Text    u32
+    Number  u32
+    Keyword u32
+    Type    u32
+    Call    u32
+}
+
+let Dark = Look{
+    Back: 0xff221b17,
+    Side: 0xff1d1713,
+    Now: 0xff2a221d,
+    Ink: 0xffd4c8c0,
+    Faint: 0xff6e5f56,
+    Mark: 0xff5a4028,
+    Caret: 0xff66b8f0,
+    Bar: 0x60a09088,
+    Match: 0x5046a8d8,
+    Wrong: 0xff6a6af0,
+    Comment: 0xff7e7468,
+    Text: 0xff8fcf9f,
+    Number: 0xff7fb4f0,
+    Keyword: 0xffe0a07a,
+    Type: 0xffd0c36c,
+    Call: 0xff8fd4ec,
+}
+
+let Light = Look{
+    Back: 0xfff7fafb,
+    Side: 0xffeaeef0,
+    Now: 0xffe6ecef,
+    Ink: 0xff3a302b,
+    Faint: 0xff8a8079,
+    Mark: 0xfff0d4b4,
+    Caret: 0xff1c62c4,
+    Bar: 0x60706058,
+    Match: 0x6040b0f0,
+    Wrong: 0xff2c2cc8,
+    Comment: 0xff80776e,
+    Text: 0xff2f7a2a,
+    Number: 0xff1450b0,
+    Keyword: 0xffb0451f,
+    Type: 0xff7d6a00,
+    Call: 0xff1f5f8a,
+}
 
 let Pad = 12.0
 
@@ -117,6 +165,7 @@ struct slot {
 // Ui is a window and what is drawn in it.
 struct Ui {
     Win    x11.Window
+    Look   Look
     Size   f64 // of the text, in pixels
     W      f64 // the window's size
     H      f64
@@ -182,7 +231,7 @@ func Open(title string, w i64, h i64, name string, size f64, check bool) (Ui, er
         return Ui{}, errors.Wrap(got.err, "the font")
     }
     let f = take(mut got.font)
-    let mut u = Ui{ Win: win, W: f64(w), H: f64(h), gpu: out, font: f }
+    let mut u = Ui{ Win: win, Look: Dark, W: f64(w), H: f64(h), gpu: out, font: f }
     u.Zoom(size)
     return u, error.No
 }
@@ -233,7 +282,7 @@ func (u mut Ui) Begin() error {
 // End shows the picture. It is false when the window changed meanwhile, and
 // another is needed.
 func (u mut Ui) End() (bool, error) {
-    let same, ?err = u.gpu.Draw(mut u.quads, Back)
+    let same, ?err = u.gpu.Draw(mut u.quads, u.Look.Back)
     u.resize = !same
     return same, error.No
 }
@@ -440,8 +489,8 @@ func (u mut Ui) Colored(b []u8, x f64, y f64, to f64, color u32, spans []Span) {
 // id with Row -2.
 func (u mut Ui) Panel(id string, r Rect) {
     u.Area(id, -2, u.Window())
-    u.Fill(r.Inset(-1.0), Faint)
-    u.Fill(r, Side)
+    u.Fill(r.Inset(-1.0), u.Look.Faint)
+    u.Fill(r, u.Look.Side)
     u.Area(id, -1, r)
 }
 
@@ -485,7 +534,7 @@ func (u mut Ui) List(id string, r Rect, count i64, tall f64, at mut f64) List {
 func (u mut Ui) Row(l List, i i64, chosen bool) Rect {
     let r = Rect{ X: l.Rect.X, Y: math.Floor(l.Rect.Y + f64(i) * l.Tall - l.at), W: l.Rect.W, H: l.Tall }
     if chosen {
-        u.Fill(r, Mark)
+        u.Fill(r, u.Look.Mark)
     }
     u.Area(l.Id, i, r)
     return r
@@ -500,7 +549,7 @@ func (u mut Ui) EndList(l List) {
 func (u mut Ui) Scrollbar(r Rect, all f64, at f64) {
     if all > r.H {
         let size = min(max(r.H * r.H / all, 32.0), r.H)
-        u.Box(r.X + r.W - 9.0, r.Y + (r.H - size) * at / (all - r.H), 7.0, size, Bar)
+        u.Box(r.X + r.W - 9.0, r.Y + (r.H - size) * at / (all - r.H), 7.0, size, u.Look.Bar)
     }
 }
 

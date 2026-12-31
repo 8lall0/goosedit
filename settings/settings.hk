@@ -9,6 +9,7 @@ import "path/filepath"
 import "strings"
 
 struct Settings {
+    Theme   string `toml:"theme"`
     Size    f64    `toml:"size"`
     Font    string `toml:"font"`
     Indent  i64    `toml:"indent"`
@@ -17,6 +18,9 @@ struct Settings {
 
 // Start is the file as it is made, with the values of a goosedit without one.
 let Start = `# goosedit's settings, used as soon as this file is saved.
+
+# the colors, "dark" or "light"
+theme = "dark"
 
 # the text's height in pixels; Ctrl++ and Ctrl+- write it here
 size = 15

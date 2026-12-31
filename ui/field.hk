@@ -39,7 +39,7 @@ func (f mut Field) Key(sym i64, mods i64, typed string) bool {
 func (u mut Ui) Field(id string, r Rect, label string, f Field) {
     let mut left = r
     let name = left.Left(f64(edit.Width([]u8(label))) * u.Cell)
-    u.Text([]u8(label), name.X, name.Y, name.X + name.W, Ink)
+    u.Text([]u8(label), name.X, name.Y, name.X + name.W, u.Look.Ink)
     u.Area(id, 0, left)
     u.Clip(left)
     let b = f.Ed.Doc.Get(0, f.Ed.Doc.Len())
@@ -48,10 +48,10 @@ func (u mut Ui) Field(id string, r Rect, label string, f Field) {
     let x = left.X - max(head + 4.0 - left.W, 0.0)
     if s.Head != s.Anchor {
         let from = f64(f.Ed.Column(s.From())) * u.Cell
-        u.Box(x + from, left.Y, f64(f.Ed.Column(s.To())) * u.Cell - from, u.LineH, Mark)
+        u.Box(x + from, left.Y, f64(f.Ed.Column(s.To())) * u.Cell - from, u.LineH, u.Look.Mark)
     }
-    u.Text(b, x, left.Y, left.X + left.W, Ink)
-    u.Box(x + head, left.Y, 2.0, u.LineH, Caret)
+    u.Text(b, x, left.Y, left.X + left.W, u.Look.Ink)
+    u.Box(x + head, left.Y, 2.0, u.LineH, u.Look.Caret)
     u.Unclip()
 }
 
