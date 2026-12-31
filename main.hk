@@ -55,6 +55,7 @@ func save(ed edit.Editor, name string) error {
 struct Spot {
     File string `json:"file"`
     At   i64    `json:"at"`
+    Half i64    `json:"half"`
 }
 
 // Found is the answer to a search in the folder.
@@ -801,17 +802,25 @@ func later(d time.Duration, f own func()) {
 struct Session {
     Folder string `json:"folder"`
     Files  []Spot `json:"files"`
-    At     i64    `json:"at"`
+    At     i64    `json:"at"`    // in Files, the one worked in
+    Other  i64    `json:"other"` // the one the other half shows
 }
 
 func (a App) opened() string {
-    let mut s = Session{ At: a.view.at }
+    let mut s = Session{ At: -1, Other: -1 } // (a text without a file is not in Files)
+    let other = a.view.shown(1 - a.view.pages[a.view.at].half)
     if len(a.view.tree.Entries) > 0 {
         s.Folder = a.view.tree.Entries[0].Path
     }
-    for p in a.view.pages {
+    for i, p in a.view.pages {
         if p.file != "" {
-            append(mut s.Files, Spot{ File: p.file, At: p.ed.Sels[len(p.ed.Sels) - 1].Head })
+            if i == a.view.at {
+                s.At = len(s.Files)
+            }
+            if i == other {
+                s.Other = len(s.Files)
+            }
+            append(mut s.Files, Spot{ File: p.file, At: p.ed.Sels[len(p.ed.Sels) - 1].Head, Half: p.half })
         }
     }
     let b, _ = json.Marshal(s)
@@ -836,9 +845,18 @@ func (a mut App) again(session string) {
         if watch.At(f.File) != 0 {
             a.open(f.File)
             a.goAt(f.At)
+            a.view.pages[a.view.at].half = min(max(f.Half, 0), 1)
         }
     }
-    a.view.at = min(max(s.At, 0), len(a.view.pages) - 1)
+    for i in []i64{s.Other, s.At} {
+        for k in 0..len(a.view.pages) {
+            if i >= 0 && i < len(s.Files) && a.view.pages[k].file == s.Files[i].File {
+                a.looks++
+                a.view.pages[k].seen = a.looks
+                a.view.at = k
+            }
+        }
+    }
 }
 
 func (a mut App) goAt(at i64) {

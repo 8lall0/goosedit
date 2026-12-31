@@ -110,6 +110,14 @@ keys ctrl+a type:'in up in' Escape alt+F3 type:Y ctrl+s wait:0.3
 is "all the same" "$P/a.txt" "Y up Y"
 ends ctrl+q
 
+printf 'l' > "$P/l.txt"; printf 'm' > "$P/m.txt"; printf 'r' > "$P/r.txt"; start "$P" "$P/l.txt" "$P/m.txt" "$P/r.txt"
+keys ctrl+backslash wait:0.3
+ends ctrl+q
+grep -q 'l.txt","at":0,"half":0.*m.txt","at":0,"half":0.*r.txt","at":0,"half":1' "$XDG_STATE_HOME/goosedit/session" && echo "ok   the halves are kept" || { echo "FAIL the halves are kept: $(cat "$XDG_STATE_HOME/goosedit/session")"; fail=1; }
+start
+keys ctrl+backslash wait:0.2 ctrl+q; wait $Q 2>/dev/null
+grep -q 'r.txt","at":0,"half":0' "$XDG_STATE_HOME/goosedit/session" && echo "ok   and are there again" || { echo "FAIL the halves again: $(cat "$XDG_STATE_HOME/goosedit/session")"; fail=1; }
+
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
 keys type:kept wait:1.4; kill -9 $Q; wait $Q 2>/dev/null
 is "not saved yet" "$P/a.txt" sun
