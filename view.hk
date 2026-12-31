@@ -6,6 +6,7 @@ import "edit"
 import "fmt"
 import "math"
 import "path/filepath"
+import "pattern"
 import "problems"
 import "strings"
 import "time"
@@ -24,6 +25,11 @@ let Keyword u32 = 0xffe0a07a
 let Type u32 = 0xffd0c36c
 let Call u32 = 0xff8fd4ec
 let Wrong u32 = 0xff6a6af0
+
+let Match u32 = 0x5046a8d8 // behind what Find finds
+
+// what Alt+C, Alt+W and Alt+R turn on and off, in pattern.How's order
+let Hows = [3]string{"Aa", "word", ".*"}
 
 let Find = "Find: "
 let FindAll = "Find in the folder: "
@@ -198,6 +204,9 @@ struct View {
     menu    Menu
     tip     Tip
     lost    bool            // what is looked for is nowhere
+    how     pattern.How     // how it is looked for
+    seek    pattern.Pattern // what the bar looks for, marked in the text
+    count   string          // the match gone to, of how many
     files   []tree.File     // what Ctrl+P chooses from
     found   []string        // those that answer the query
     pick    i64             // the one chosen
@@ -279,6 +288,11 @@ func (v View) y0() f64 {
 // at the bottom.
 func (v View) room() f64 {
     return max(v.h - v.y0() - v.lineH - 10.0 - v.panelH(), 1.0)
+}
+
+// finding reports whether the bar's answer is something to look for.
+func (v View) finding() bool {
+    return v.prompt == Find || v.prompt == FindAll || v.prompt == Replace
 }
 
 // choosing reports whether the bar is a list to choose from.
@@ -539,10 +553,30 @@ func (v mut View) build(u mut ui.Ui) bool {
         let bar = r.Bottom(v.lineH + 10.0)
         u.Area("bar", -1, bar)
         u.Fill(bar, ui.Now)
-        u.Field("field", ui.Rect{ X: ui.Pad, Y: bar.Y + 5.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
-        if v.lost {
-            u.Text([]u8("not found"), w - 11.0 * v.cell, bar.Y + 5.0, w, Wrong)
+        let mut left = w - ui.Pad
+        if v.finding() {
+            for i, name in Hows {
+                left -= f64(len(name) + 2) * v.cell
+                let b = ui.Rect{ X: left, Y: bar.Y + 3.0, W: f64(len(name) + 2) * v.cell - 3.0, H: v.lineH + 4.0 }
+                let mut ink = ui.Faint
+                if [3]bool{v.how.Case, v.how.Word, v.how.Re}[i] {
+                    u.Fill(b, ui.Mark)
+                    ink = ui.Ink
+                }
+                u.Text([]u8(name), b.X + v.cell - 1.5, bar.Y + 5.0, w, ink)
+                u.Area("how", i, b)
+            }
+            let mut told = clone(v.count)
+            let mut ink = ui.Faint
+            if v.lost {
+                told = "not found"
+                ink = Wrong
+            }
+            left -= f64(len(told) + 1) * v.cell
+            u.Text([]u8(told), left, bar.Y + 5.0, w, ink)
+            left -= v.cell
         }
+        u.Field("field", ui.Rect{ X: ui.Pad, Y: bar.Y + 5.0, W: left - ui.Pad, H: v.lineH }, v.prompt, v.field)
     } else {
         let mut note = clone(v.note)
         let mut ink = ui.Caret
@@ -647,6 +681,15 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
                 b++ // the line's end is selected too
             }
             u.Box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, ui.Mark)
+        }
+    }
+    if v.prompt == Find || v.prompt == Replace || v.prompt == With {
+        for m in v.pages[v.at].ed.Places(v.seek, first, last) {
+            let line = v.pages[v.at].ed.Doc.LineOf(m[0])
+            let a = v.pages[v.at].ed.Column(m[0])
+            let b = v.pages[v.at].ed.Column(min(m[1], v.pages[v.at].ed.Doc.End(line)))
+            let r = ui.Rect{ X: left + f64(a) * v.cell, Y: math.Floor(f64(line) * v.lineH + shift), W: f64(b - a) * v.cell, H: v.lineH }
+            u.Fill(r, Match)
         }
     }
     if len(sels) == 1 {

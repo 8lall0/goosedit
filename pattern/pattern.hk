@@ -1,0 +1,86 @@
+// Package pattern is what Find looks for: a text, or a regular expression,
+// in any case or in that written, whole words only or not.
+module pattern
+
+import "regexp"
+
+// How says how the text is looked for.
+struct How {
+    Case bool // upper and lower case differ
+    Word bool // only whole words
+    Re   bool // it is a regular expression
+}
+
+// Pattern is something to look for.
+struct Pattern {
+    how  How
+    find []regexp.Regexp // one, none when there is nothing to look for
+}
+
+func New(what string, how How) (Pattern, error) {
+    let mut p = Pattern{ how: how }
+    if what == "" {
+        return p, error.No
+    }
+    let mut expr = what
+    if !how.Re {
+        expr = regexp.QuoteMeta(what)
+    }
+    if how.Word {
+        expr = `\b(?:` + expr + `)\b`
+    }
+    if how.Case {
+        expr = "(?m)" + expr
+    } else {
+        expr = "(?mi)" + expr
+    }
+    let re, ?err = regexp.Compile(expr)
+    append(mut p.find, re)
+    return p, error.No
+}
+
+// All is where the matches in b start and end.
+func (p Pattern) All(b []u8) [][2]i64 {
+    let mut out [][2]i64
+    for re in p.find {
+        for m in re.FindAllIndex(b, -1) {
+            if m[1] > m[0] { // (x* finds nothing at every place)
+                append(mut out, [2]i64{m[0], m[1]})
+            }
+        }
+    }
+    return out
+}
+
+// First is the first match in b, -1, -1 for none.
+func (p Pattern) First(b []u8) (i64, i64) {
+    for re in p.find {
+        let m = re.FindIndex(b)
+        if len(m) >= 2 && m[1] > m[0] {
+            return m[0], m[1]
+        }
+    }
+    for m in p.All(b) {
+        return m[0], m[1]
+    }
+    return -1, -1
+}
+
+// Swap is what to write in place of each match of All(b): with, where $1 is a
+// regular expression's first group.
+func (p Pattern) Swap(b []u8, with string) [][]u8 {
+    let mut out [][]u8
+    for re in p.find {
+        let s, err = string(b)
+        for m in re.FindAllSubmatchIndex(b, -1) {
+            if m[1] > m[0] {
+                if p.how.Re && err == error.No {
+                    append(mut out, []u8(re.Expand(with, s, m)))
+                } else {
+                    append(mut out, []u8(with))
+                }
+            }
+        }
+    }
+    return out
+}

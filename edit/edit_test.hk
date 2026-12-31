@@ -3,6 +3,7 @@ module edit
 import "bytes"
 import "text"
 import "math/rand"
+import "pattern"
 import "testing"
 
 func open(s string) Editor {
@@ -159,12 +160,34 @@ func TestFind(t mut testing.T) {
     append(mut b, []u8("needle")...)
     let two = New(text.New(b))
     let last = len(b) - 6
-    if two.FindBack([]u8("needle"), last) != 65535 || two.FindBack([]u8("needle"), 65535) != last || two.FindBack([]u8("needle"), len(b)) != last || two.FindBack([]u8("nothing"), 9) != -1 || two.FindBack([]u8("needle"), 0) != last {
-        t.Errorf("back: %v %v", two.FindBack([]u8("needle"), last), two.FindBack([]u8("needle"), 65535))
+    let needle = pat("needle")
+    for c in [][3]i64{[3]i64{last, 1, 65535}, [3]i64{65535, 1, last}, [3]i64{len(b), 1, last}, [3]i64{0, 1, last}, [3]i64{0, 0, 65535}, [3]i64{65536, 0, last}, [3]i64{len(b), 0, 65535}} {
+        let a, z = two.Seek(needle, c[0], c[1] == 1)
+        if a != c[2] || z != a + 6 {
+            t.Errorf("%v: %v %v", c, a, z)
+        }
     }
-    if e.Find([]u8("needle"), 0) != 65535 || e.Find([]u8("needle"), 66000) != 65535 || e.Find([]u8("nothing"), 5) != -1 {
-        t.Errorf("%v %v %v", e.Find([]u8("needle"), 0), e.Find([]u8("needle"), 66000), e.Find([]u8("nothing"), 5))
+    let round, _ = e.Seek(needle, 66000, false)
+    let no, _ = e.Seek(pat("nothing"), 5, false)
+    let back, _ = e.Seek(pat("nothing"), 5, true)
+    if round != 65535 || no != -1 || back != -1 {
+        t.Errorf("%v %v %v", round, no, back)
     }
+    // many lines, over the parts it is read in
+    let mut many = bytes.Repeat([]u8("line\n"), 9000)
+    append(mut many, []u8("last")...)
+    let long = New(text.New(many))
+    let at, _ = long.Seek(pat("last"), 10, false)
+    let first, _ = long.Seek(pat("line"), 45000, false)
+    let up, _ = long.Seek(pat("line"), 0, true)
+    if at != 45000 || first != 0 || up != 44995 || len(long.Places(pat("line"), 0, long.Doc.Lines())) != 9000 {
+        t.Errorf("%v %v %v", at, first, up)
+    }
+}
+
+func pat(s string) pattern.Pattern {
+    let p, _ = pattern.New(s, pattern.How{ Case: true })
+    return p
 }
 
 func all(e Editor) string {
@@ -205,10 +228,10 @@ func TestLines(t mut testing.T) {
 func TestRewrite(t mut testing.T) {
     let mut e = New(text.New([]u8("one two\ntwo  x\nend two")))
     e.Select(10, 10)
-    if e.ReplaceAll([]u8("two"), []u8("2")) != 3 || all(e) != "one 2\n2  x\nend 2" {
+    if e.Swap(pat("two"), "2") != 3 || all(e) != "one 2\n2  x\nend 2" {
         t.Errorf("%q", all(e))
     }
-    if e.ReplaceAll([]u8("2"), []u8("22")) != 3 || all(e) != "one 22\n22  x\nend 22" || e.ReplaceAll([]u8("no"), []u8("")) != 0 {
+    if e.Swap(pat("2"), "22") != 3 || all(e) != "one 22\n22  x\nend 22" || e.Swap(pat("no"), "") != 0 {
         t.Errorf("%q", all(e))
     }
     e.Undo()

@@ -12,6 +12,7 @@ import "os"
 import "os/exec"
 import "os/signal"
 import "path/filepath"
+import "pattern"
 import "keep"
 import "problems"
 import "run"
@@ -64,8 +65,8 @@ struct Found {
 
 let mostHits = 1000
 
-func look(dir string, open own map[string][]u8, what string, number i64, to chan Found, wake own func()) {
-    let hits = search.In(dir, tree.Paths(dir), open, []u8(what), mostHits)
+func look(dir string, open own map[string][]u8, what own pattern.Pattern, number i64, to chan Found, wake own func()) {
+    let hits = search.In(dir, tree.Paths(dir), open, what, mostHits)
     send(to, Found{ number: number, dir: dir, hits: hits })
     wake()
 }
@@ -83,7 +84,6 @@ struct App {
     alarm    time.Time     // when the loop is woken to keep a text
     session  string        // the last one kept
     sessions bool          // this goosedit's session is kept
-    what     string        // what to replace
     query    string        // what was looked for last
     wanted   string        // the answer the last search was for
     pressed  time.Time     // when the button last went down, and where
@@ -632,6 +632,9 @@ func (a mut App) bar(prompt string, start string) {
     a.view.prompt = prompt
     a.view.field = ui.NewField(start)
     a.wanted = start
+    if a.view.finding() {
+        let _ = a.compile(start)
+    }
 }
 
 // closeTab closes the tab i; one with changes the second time only.
@@ -1139,18 +1142,52 @@ func copyText(ed mut edit.Editor, u mut ui.Ui, cut bool) {
 // find selects the next place of what is asked for from the place at on, or
 // the one before it.
 func (a mut App) find(at i64, back bool) {
-    let what = []u8(a.view.field.Text())
-    let mut to = -1
-    if back {
-        to = a.view.pages[a.view.at].ed.FindBack(what, at)
-    } else {
-        to = a.view.pages[a.view.at].ed.Find(what, at)
+    a.view.count = ""
+    let from, to = a.view.pages[a.view.at].ed.Seek(a.view.seek, at, back)
+    a.view.lost = from < 0 && a.view.field.Text() != ""
+    if from < 0 {
+        return
     }
-    a.view.lost = to < 0 && len(what) > 0
-    if to >= 0 {
-        a.view.pages[a.view.at].ed.Select(to, to + len(what))
-        a.view.show()
+    a.view.pages[a.view.at].ed.Select(from, to)
+    a.view.show()
+    // (counting them in a big text takes a while)
+    if a.view.pages[a.view.at].ed.Doc.Len() <= 4 << 20 {
+        let all = a.view.pages[a.view.at].ed.Places(a.view.seek, 0, a.view.pages[a.view.at].ed.Doc.Lines())
+        for i, m in all {
+            if m[0] == from {
+                a.view.count = fmt.Sprintf("%v of %v", i + 1, len(all))
+            }
+        }
     }
+}
+
+// compile makes what the bar asks to look for a pattern, and reports whether
+// it is one.
+func (a mut App) compile(what string) bool {
+    let p, err = pattern.New(what, a.view.how)
+    a.view.seek = p
+    a.view.count = ""
+    if err != error.No {
+        a.view.count = "not a pattern yet"
+    }
+    return err == error.No
+}
+
+// turn turns the ith of Hows on or off.
+func (a mut App) turn(i i64) {
+    match i {
+        0 {
+            a.view.how.Case = !a.view.how.Case
+        }
+        1 {
+            a.view.how.Word = !a.view.how.Word
+        }
+        else {
+            a.view.how.Re = !a.view.how.Re
+        }
+    }
+    a.wanted = "\0" // for wrote to look again
+    a.wrote()
 }
 
 // choose finds the files that answer the query.
@@ -1332,6 +1369,10 @@ func (a mut App) wrote() {
         return
     }
     a.wanted = now
+    a.view.lost = false
+    if a.view.finding() && !a.compile(now) {
+        return
+    }
     if a.view.prompt == Find {
         a.find(a.view.pages[a.view.at].ed.Sels[0].From(), false)
     } else if a.view.choosing() {
@@ -1367,11 +1408,14 @@ func (a mut App) answered(back bool) {
         a.made(prompt, answer)
     } else if prompt == Replace {
         if answer != "" {
-            a.what = answer
+            if !a.compile(answer) {
+                a.view.note = "Not a regular expression: " + answer
+                return
+            }
             a.bar(With, "")
         }
     } else if prompt == With {
-        let n = a.view.pages[a.view.at].ed.ReplaceAll([]u8(a.what), []u8(answer))
+        let n = a.view.pages[a.view.at].ed.Swap(a.view.seek, answer)
         a.view.note = fmt.Sprintf("%v replaced", n)
         a.view.show()
     } else {
@@ -1408,7 +1452,12 @@ func (a mut App) everywhere(what string) {
     a.view.panel = Panel{ open: true, title: "Looking for " + what + "...", what: what, pick: -1 }
     a.view.show()
     let conn, id = a.u.Win.Handles()
-    thread.Spawn(look(dir, open, what, a.finding, a.finds, func() { x11.Wake(conn, u32(id)) }))
+    let p, err = pattern.New(what, a.view.how)
+    if err != error.No {
+        a.view.panel.title = "Not a regular expression: " + what
+        return
+    }
+    thread.Spawn(look(dir, open, p, a.finding, a.finds, func() { x11.Wake(conn, u32(id)) }))
 }
 
 // found takes a search's answer, if there is one.
@@ -1807,6 +1856,10 @@ func (a mut App) press(x i64, y i64, mods i64) {
             a.accept(hit.Row)
             return
         }
+        "how" {
+            a.turn(hit.Row)
+            return
+        }
         "field" {
             a.view.field.Click(a.u, hit.Rect, f64(x), mods & x11.Shift != 0)
             return
@@ -1920,6 +1973,13 @@ func (a mut App) take(e x11.Event) {
                     truncate(mut a.view.items, 0)
                     a.view.unfold(i)
                     a.view.menu.pick = 0
+                    return
+                }
+            }
+            if a.view.finding() && mods & (x11.Alt | x11.Control) == x11.Alt {
+                let i = slices.Index([]i64{'c', 'w', 'r'}, sym)
+                if i >= 0 {
+                    a.turn(i)
                     return
                 }
             }

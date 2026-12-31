@@ -67,6 +67,11 @@ is "whole lines: moved, doubled, deleted, joined; upper case" "$P/a.txt" $'ONE\n
 printf 'func one() {\n}\n\nfunc two() {\n}\n' > "$P/s.go"; sleep 1.3
 keys ctrl+o type:s.go Return wait:0.2 ctrl+r type:two wait:0.1 Return End type:Z ctrl+s ctrl+w wait:0.3
 is "Ctrl+R" "$P/s.go" $'func one() {\n}\n\nfunc two() {Z\n}'
+printf 'cat Cat category\ncat\n' > "$P/f.txt"; sleep 1.3
+keys ctrl+o type:f.t Return wait:0.2 ctrl+f type:cat wait:0.1 Return alt+c alt+w Return wait:0.1 Escape type:dog ctrl+h type:cat Return type:x Return ctrl+s wait:0.3
+is "find: case, whole words" "$P/f.txt" $'dog Cat category\nx'
+keys ctrl+h alt+c alt+w alt+r type:c.t Return type:o Return ctrl+s wait:0.2 ctrl+w wait:0.2
+is "a regular expression replaced" "$P/f.txt" $'dog o oegory\nx'
 keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveall wait:0.1 Return wait:0.3
 is "commands by name" "$P/a.txt" k
 ends ctrl+q

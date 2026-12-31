@@ -481,34 +481,6 @@ func (e Editor) Find(what []u8, from i64) i64 {
     return -1
 }
 
-// FindBack is the last place of what that starts before the place before,
-// going round at the text's start; -1 when there is none.
-func (e Editor) FindBack(what []u8, before i64) i64 {
-    let n = len(what)
-    if n == 0 || n > e.Doc.Len() {
-        return -1
-    }
-    let size = max(65536, 2 * n)
-    let mut to = min(before + n - 1, e.Doc.Len())
-    let mut turned = false
-    for {
-        let from = max(to - size, 0)
-        let k = bytes.LastIndex(e.Doc.Get(from, to), what)
-        if k >= 0 {
-            return from + k
-        }
-        if from > 0 {
-            to = from + n - 1
-        } else if turned {
-            return -1
-        } else {
-            turned = true
-            to = e.Doc.Len()
-        }
-    }
-    return -1
-}
-
 // Select makes from..to the only selection.
 func (e mut Editor) Select(from i64, to i64) {
     e.typing = false
@@ -634,28 +606,6 @@ func (e mut Editor) keep(changes own []change) {
     e.done[len(e.done) - 1].after = clone(sels)
     e.Sels = sels
     e.join()
-}
-
-// ReplaceAll puts with in every place of what, as one step, and gives how many
-// there were.
-func (e mut Editor) ReplaceAll(what []u8, with []u8) i64 {
-    let mut changes []change
-    let mut from = 0
-    for {
-        let at = e.Find(what, from)
-        if at < from {
-            break // round again, or nowhere
-        }
-        append(mut changes, change{ at: at, old: clone(what), new: clone(with) })
-        from = at + len(what)
-        if from >= e.Doc.Len() {
-            break
-        }
-    }
-    let n = len(changes)
-    e.Single()
-    e.keep(changes)
-    return n
 }
 
 // Rewrite makes b the whole text, as one step that changes only what differs.

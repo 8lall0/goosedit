@@ -3,8 +3,14 @@ module search
 import "fmt"
 import "os"
 import "path/filepath"
+import "pattern"
 import "strings"
 import "testing"
+
+func pat(s string) pattern.Pattern {
+    let p, _ = pattern.New(s, pattern.How{})
+    return p
+}
 
 func TestIn(t mut testing.T) {
     let dir = t.TempDir()
@@ -19,17 +25,17 @@ func TestIn(t mut testing.T) {
     let mut open map[string][]u8
     open.set("open", []u8("é two edited"))
     let mut got = ""
-    for h in In(dir, files, open, []u8("two"), 10) {
+    for h in In(dir, files, open, pat("two"), 10) {
         got += fmt.Sprintf("%v:%v:%v %v|", h.Path, h.Line, h.At, h.Text)
     }
     if got != "a:1:2 two two|a:3:6 three two|open:0:3 é two edited|" {
         t.Errorf("%v", got)
     }
-    if len(In(dir, files, open, []u8("two"), 2)) != 2 || len(In(dir, files, open, []u8(""), 2)) != 0 {
+    if len(In(dir, files, open, pat("two"), 2)) != 2 || len(In(dir, files, open, pat(""), 2)) != 0 {
         t.Errorf("most")
     }
     let mut out []Hit
-    Lines("x", []u8(strings.Repeat("é", 500) + "two" + strings.Repeat("ü", 500)), []u8("two"), 5, mut out)
+    Lines("x", []u8(strings.Repeat("é", 500) + "two" + strings.Repeat("ü", 500)), pat("two"), 5, mut out)
     if len(out) != 1 || out[0].At != 1000 || !strings.Contains(out[0].Text, "two") || len(out[0].Text) > 210 {
         t.Errorf("%v", out)
     }

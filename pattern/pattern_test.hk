@@ -1,0 +1,41 @@
+module pattern
+
+import "fmt"
+import "testing"
+
+func found(what string, how How, b string) string {
+    let p, err = New(what, how)
+    if err != error.No {
+        return "refused"
+    }
+    let mut s = ""
+    for m in p.All([]u8(b)) {
+        s += b[m[0]:m[1]] + fmt.Sprintf("@%v ", m[0])
+    }
+    return s
+}
+
+func TestPattern(t mut testing.T) {
+    for c in [][2]string{
+        [2]string{found("ab", How{}, "ab AB abc"), "ab@0 AB@3 ab@6 "},
+        [2]string{found("ab", How{ Case: true }, "ab AB abc"), "ab@0 ab@6 "},
+        [2]string{found("ab", How{ Word: true }, "ab AB abc"), "ab@0 AB@3 "},
+        [2]string{found("a.c", How{}, "abc a.c"), "a.c@4 "},
+        [2]string{found("a.c", How{ Re: true }, "abc a.c"), "abc@0 a.c@4 "},
+        [2]string{found("^x*", How{ Re: true }, "xx\ny\nx"), "xx@0 x@5 "},
+        [2]string{found("È", How{}, "è"), "è@0 "},
+        [2]string{found("(", How{ Re: true }, "("), "refused"},
+        [2]string{found("", How{}, "a"), ""},
+    } {
+        if c[0] != c[1] {
+            t.Errorf("%q, not %q", c[0], c[1])
+        }
+    }
+    let p, _ = New(`(\w+)=(\w+)`, How{ Re: true })
+    let s, _ = string(p.Swap([]u8("a=b"), "$2:$1")[0])
+    let q, _ = New("a", How{})
+    let u, _ = string(q.Swap([]u8("a"), "$1")[0])
+    if s != "b:a" || u != "$1" {
+        t.Errorf("%q %q", s, u)
+    }
+}

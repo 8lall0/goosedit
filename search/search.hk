@@ -4,6 +4,7 @@ module search
 import "bytes"
 import "os"
 import "path/filepath"
+import "pattern"
 
 // Hit is a line that has the text.
 struct Hit {
@@ -17,12 +18,13 @@ let biggest = 10 << 20
 let around = 200
 
 // Lines appends the hits in b, the text of path, until out has most.
-func Lines(path string, b []u8, what []u8, most i64, out mut []Hit) {
+func Lines(path string, b []u8, what pattern.Pattern, most i64, out mut []Hit) {
     let mut line = 0
     let mut start = 0 // of the line
     let mut from = 0
     for from < len(b) && len(out) < most {
-        let k = bytes.Index(b[from:], what)
+        // (from a line's start on, or \b and ^ would be wrong)
+        let k, _ = what.First(b[from:])
         if k < 0 {
             return
         }
@@ -50,18 +52,19 @@ func Lines(path string, b []u8, what []u8, most i64, out mut []Hit) {
         if err == error.No {
             append(mut out, Hit{ Path: path, Line: line, At: at - start, Text: text })
         }
-        from = end
+        from = min(end + 1, len(b))
+        if end < len(b) {
+            line++
+            start = from
+        }
     }
 }
 
 // In looks through the files of dir, one hit for a line, most in all; open
 // holds the texts of those being edited. Files that are not text, or over 10
 // MB, are left out.
-func In(dir string, files []string, open map[string][]u8, what []u8, most i64) []Hit {
+func In(dir string, files []string, open map[string][]u8, what pattern.Pattern, most i64) []Hit {
     let mut out []Hit
-    if len(what) == 0 {
-        return out
-    }
     for f in files {
         if len(out) >= most {
             break

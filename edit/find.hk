@@ -1,0 +1,96 @@
+module edit
+
+import "pattern"
+
+// Finding places in the text. It is read some lines at a time, so that a big
+// one is not copied whole.
+// shortcut: a pattern over several lines is missed where it crosses from one
+// such part to the next
+
+let atOnce = 4000 // lines
+
+// Places is where p is in the lines from first to last (not included).
+func (e Editor) Places(p pattern.Pattern, first i64, last i64) [][2]i64 {
+    let mut out [][2]i64
+    let mut line = first
+    for line < last {
+        let to = min(line + atOnce, last)
+        let from = e.Doc.Start(line)
+        for m in p.All(e.Doc.Get(from, e.Doc.End(to - 1))) {
+            append(mut out, [2]i64{from + m[0], from + m[1]})
+        }
+        line = to
+    }
+    return out
+}
+
+// Seek is the first place of p from at on, going round at the text's end; or
+// with back the last one that starts before at. It is -1, -1 when there is
+// none.
+func (e Editor) Seek(p pattern.Pattern, at i64, back bool) (i64, i64) {
+    let lines = e.Doc.Lines()
+    let here = e.Doc.LineOf(at)
+    if back {
+        let mut to = here + 1
+        for round in 0..2 {
+            for to > 0 {
+                let from = max(to - atOnce, 0)
+                let all = e.Places(p, from, to)
+                for let mut i = len(all) - 1; i >= 0; i-- {
+                    if round == 1 || all[i][0] < at {
+                        return all[i][0], all[i][1]
+                    }
+                }
+                to = from
+            }
+            to = lines
+        }
+        return -1, -1
+    }
+    // the caret's lines first: what is before it does not count
+    let near = min(here + 100, lines)
+    for m in e.Places(p, here, near) {
+        if m[0] >= at {
+            return m[0], m[1]
+        }
+    }
+    let mut from = near
+    for round in 0..2 {
+        for from < lines {
+            let to = min(from + atOnce, lines)
+            let start = e.Doc.Start(from)
+            let a, b = p.First(e.Doc.Get(start, e.Doc.End(to - 1)))
+            if a >= 0 {
+                return start + a, start + b
+            }
+            if round == 1 && from > here {
+                break
+            }
+            from = to
+        }
+        from = 0
+    }
+    return -1, -1
+}
+
+// Swap puts with in every place of p, as one step, and gives how many there
+// were.
+func (e mut Editor) Swap(p pattern.Pattern, with string) i64 {
+    let mut changes []change
+    let lines = e.Doc.Lines()
+    let mut line = 0
+    for line < lines {
+        let to = min(line + atOnce, lines)
+        let from = e.Doc.Start(line)
+        let b = e.Doc.Get(from, e.Doc.End(to - 1))
+        let new = p.Swap(b, with)
+        for i, m in p.All(b) {
+            append(mut changes, change{ at: from + m[0], old: clone(b[m[0]:m[1]]), new: clone(new[i]) })
+        }
+        line = to
+    }
+    let n = len(changes)
+    e.Single()
+    e.keep(changes)
+    return n
+}
