@@ -26,7 +26,8 @@ let Code u8 = 0
 let InComment u8 = 1
 let InRaw u8 = 2
 
-let keywords = [28]string{"asm", "break", "continue", "else", "enum", "export", "for", "from", "func", "if", "import", "in", "interface", "is", "let", "map",
+// (from is a name far more often than the word before a borrow's sources)
+let keywords = [27]string{"asm", "break", "continue", "else", "enum", "export", "for", "func", "if", "import", "in", "interface", "is", "let", "map",
     "match", "module", "mut", "own", "rc", "return", "select", "struct", "true", "false", "type", "chan"}
 let types = [15]string{"any", "bool", "error", "f32", "f64", "i16", "i32", "i64", "i8", "rune", "string", "u16", "u32", "u64", "u8"}
 
