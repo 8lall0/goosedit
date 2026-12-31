@@ -9,6 +9,7 @@ import "math"
 import "path/filepath"
 import "problems"
 import "strings"
+import "time"
 import "syntax"
 import "tree"
 import "unicode"
@@ -93,7 +94,10 @@ struct Page {
     over   f64                // the pixels scrolled sideways
     marks  []problems.Problem // what honk says is wrong
     told   i64                // the edit honk was told of last, -1 for not the file yet
-    warned bool               // closing it with changes was tried once
+    kept   string             // the name its unsaved text is kept under, "" when it is not
+    keptAs i64                // the edit that was kept
+    keptAt time.Time
+    warned bool // closing it with changes was tried once
 }
 
 // title is the page's name for its tab.

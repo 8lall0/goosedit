@@ -1,0 +1,35 @@
+module keep
+
+import "os"
+import "path/filepath"
+import "testing"
+
+func TestKeep(t mut testing.T) {
+    let dir = t.TempDir()
+    let k = Start(dir, func() {})
+    k.Put(Name(1), "", Kept{ File: "/a \"b\"", Disk: 5, At: 2, Text: []u8("one\ntwo") })
+    k.Put(Name(10), "", Kept{ Text: []u8("") })
+    k.Put(Name(9), Name(3), Kept{ Text: []u8("\nx\n") })
+    k.Put(Name(4), "", Kept{ Text: []u8("gone") })
+    k.Drop(Name(4))
+    k.Session("s")
+    k.End()
+    // damaged ones stay
+    let _ = os.WriteFile(filepath.Join(dir, "text-1-77"), []u8("{no"))
+    let _ = os.WriteFile(filepath.Join(dir, Name(5) + ".new"), []u8("{}\nhalf"))
+    let l = Left(dir)
+    if len(l) != 3 || l[0].File != "/a \"b\"" || l[0].Disk != 5 || l[0].At != 2 || len(l[0].Text) != 7 || len(l[2].Text) != 0 || l[1].Name != Name(9) {
+        t.Errorf("%v", l)
+    }
+    let info, _ = os.Stat(filepath.Join(dir, Name(1)))
+    if str(i64(info.Mode()) % 512) != "384" || Session(dir) != "s" {
+        t.Errorf("%v %v", info.Mode(), Session(dir))
+    }
+    let bad = Start(filepath.Join(dir, "none"), func() {})
+    bad.Put(Name(1), "", Kept{})
+    bad.End()
+    let why, _ = recv(bad.Failures)
+    if why == "" {
+        t.Errorf("no failure")
+    }
+}

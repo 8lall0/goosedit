@@ -3,6 +3,7 @@ module main
 
 import "bytes"
 import "edit"
+import "encoding/json"
 import "errors"
 import "fmt"
 import "font"
@@ -12,6 +13,7 @@ import "os"
 import "os/exec"
 import "os/signal"
 import "path/filepath"
+import "keep"
 import "problems"
 import "slices"
 import "strconv"
@@ -72,8 +74,8 @@ func loadFont(to chan Loaded) {
 
 // Spot is a place in a file.
 struct Spot {
-    file string
-    at   i64
+    File string `json:"file"`
+    At   i64    `json:"at"`
 }
 
 // App is the editor and its window.
@@ -86,8 +88,13 @@ struct App {
     quit     bool
     resized  bool
     dragging bool
-    what     string    // what to replace
-    pressed  time.Time // when the button last went down, and where
+    keeper   []keep.Keeper // none when nothing is kept
+    names    i64           // how many names it was given
+    alarm    time.Time     // when the loop is woken to keep a text
+    session  string        // the last one kept
+    sessions bool          // this goosedit's session is kept
+    what     string        // what to replace
+    pressed  time.Time     // when the button last went down, and where
     px       i64
     py       i64
     been     []Spot          // where definitions were asked for
@@ -314,7 +321,7 @@ func (a mut App) hear(r problems.Report) {
 
 func (a App) spot() Spot {
     let sels = clone(a.view.pages[a.view.at].ed.Sels)
-    return Spot{ file: a.view.pages[a.view.at].file, at: sels[len(sels) - 1].Head }
+    return Spot{ File: a.view.pages[a.view.at].file, At: sels[len(sels) - 1].Head }
 }
 
 // suggest asks for what could be written, when a word or a member of
@@ -387,9 +394,9 @@ func (a mut App) where() {
         a.view.note = "Definitions are found in Honk files, with honk in PATH"
         return
     }
-    let line = a.view.pages[a.view.at].ed.Doc.LineOf(s.at)
-    let before = a.view.pages[a.view.at].ed.Doc.Get(a.view.pages[a.view.at].ed.Doc.Start(line), s.at)
-    a.honk[0].Tell(s.file, problems.Change.Where(line, unitsIn(before)))
+    let line = a.view.pages[a.view.at].ed.Doc.LineOf(s.At)
+    let before = a.view.pages[a.view.at].ed.Doc.Get(a.view.pages[a.view.at].ed.Doc.Start(line), s.At)
+    a.honk[0].Tell(s.File, problems.Change.Where(line, unitsIn(before)))
 }
 
 // back returns to where the last definition was asked for.
@@ -400,8 +407,8 @@ func (a mut App) back() {
     }
     let s = take(mut a.been[n - 1])
     truncate(mut a.been, n - 1)
-    a.open(s.file)
-    let at = min(s.at, a.view.pages[a.view.at].ed.Doc.Len())
+    a.open(s.File)
+    let at = min(s.At, a.view.pages[a.view.at].ed.Doc.Len())
     a.view.pages[a.view.at].ed.Select(at, at)
 }
 
@@ -462,6 +469,7 @@ func (a mut App) closeTab(i i64) {
         return
     }
     a.forget(i)
+    a.letGo(i)
     if len(a.view.pages) == 1 {
         a.view.pages[0] = blank()
         return
@@ -469,6 +477,155 @@ func (a mut App) closeTab(i i64) {
     slices.Delete(mut a.view.pages, i, i + 1)
     if a.view.at > i || a.view.at == len(a.view.pages) {
         a.view.at--
+    }
+}
+
+// letGo stops keeping page i's text: it is saved, or not wanted.
+func (a mut App) letGo(i i64) {
+    if a.view.pages[i].kept != "" && len(a.keeper) > 0 {
+        a.keeper[0].Drop(a.view.pages[i].kept)
+    }
+    a.view.pages[i].kept = ""
+}
+
+// keep keeps the texts with changes on disk, a second after they are made
+// (ten for a big one), and what is open. It is called when nothing else is to
+// do.
+func (a mut App) keep() {
+    if len(a.keeper) == 0 {
+        return
+    }
+    let now = time.Now()
+    let mut next = 0 * time.Second // until the next one is due
+    for i in 0..len(a.view.pages) {
+        if !a.view.pages[i].ed.Changed() {
+            a.letGo(i)
+            continue
+        }
+        if a.view.pages[i].kept != "" && a.view.pages[i].keptAs == a.view.pages[i].ed.Version {
+            continue
+        }
+        let mut every = time.Second
+        if a.view.pages[i].ed.Doc.Len() > 1 << 22 {
+            every = 10 * time.Second
+        }
+        let left = every - now.Sub(a.view.pages[i].keptAt)
+        if left > 0 * time.Second {
+            if next == 0 * time.Second || left < next {
+                next = left
+            }
+            continue
+        }
+        let was = clone(a.view.pages[i].kept)
+        if was == "" || !strings.HasPrefix(was, keep.Name(0)[:len(keep.Name(0)) - 1]) {
+            a.names++
+            a.view.pages[i].kept = keep.Name(a.names)
+        }
+        let sels = clone(a.view.pages[i].ed.Sels)
+        a.keeper[0].Put(a.view.pages[i].kept, was, keep.Kept{ File: a.view.pages[i].file, Disk: a.view.pages[i].disk, At: sels[len(sels) - 1].Head, Text: a.view.pages[i].ed.Doc.Get(0, a.view.pages[i].ed.Doc.Len()) })
+        a.view.pages[i].keptAs = a.view.pages[i].ed.Version
+        a.view.pages[i].keptAt = now
+    }
+    if next > 0 * time.Second && now.Sub(a.alarm) >= 0 * time.Second {
+        a.alarm = now.Add(next)
+        let conn, id = a.win.Handles()
+        thread.Spawn(later(next, func() { x11.Wake(conn, u32(id)) }))
+    }
+    let s = a.opened()
+    if a.sessions && s != a.session {
+        a.keeper[0].Session(s)
+        a.session = s
+    }
+    select {
+        let why, _ = recv(a.keeper[0].Failures) {
+            a.view.note = "Unsaved work is NOT kept: " + why
+        }
+        else {
+        }
+    }
+}
+
+func later(d time.Duration, f own func()) {
+    time.Sleep(d)
+    f()
+}
+
+// Session is what was open.
+struct Session {
+    Folder string `json:"folder"`
+    Files  []Spot `json:"files"`
+    At     i64    `json:"at"`
+}
+
+func (a App) opened() string {
+    let mut s = Session{ At: a.view.at }
+    if len(a.view.tree.Entries) > 0 {
+        s.Folder = a.view.tree.Entries[0].Path
+    }
+    for p in a.view.pages {
+        if p.file != "" {
+            append(mut s.Files, Spot{ File: p.file, At: p.ed.Sels[len(p.ed.Sels) - 1].Head })
+        }
+    }
+    let b, _ = json.Marshal(s)
+    let out, _ = string(b)
+    return out
+}
+
+// again opens what was open last time.
+func (a mut App) again(session string) {
+    let mut s = Session{}
+    if json.Unmarshal([]u8(session), mut s) != error.No {
+        return
+    }
+    if s.Folder != "" {
+        let t, err = tree.Open(s.Folder)
+        if err == error.No {
+            a.view.tree = t
+            a.view.folder = true
+        }
+    }
+    for f in s.Files {
+        if changedAt(f.File) != 0 {
+            a.open(f.File)
+            a.goAt(f.At)
+        }
+    }
+    a.view.at = min(max(s.At, 0), len(a.view.pages) - 1)
+}
+
+func (a mut App) goAt(at i64) {
+    let to = min(max(at, 0), a.view.pages[a.view.at].ed.Doc.Len())
+    a.view.pages[a.view.at].ed.Select(to, to)
+    a.view.show()
+    a.view.pages[a.view.at].top = max(min(a.view.pages[a.view.at].goal, a.view.end()), 0.0)
+}
+
+// recover brings back the texts a goosedit did not save.
+func (a mut App) recover(left []keep.Kept) {
+    let mut n = 0
+    for k in left {
+        if k.File != "" {
+            a.open(k.File)
+        }
+        if k.File == "" || a.view.pages[a.view.at].file != k.File || a.view.pages[a.view.at].ed.Changed() {
+            append(mut a.view.pages, blank())
+            a.view.at = len(a.view.pages) - 1
+        }
+        let at = a.view.at
+        a.view.pages[at].ed.Rewrite(k.Text)
+        a.view.pages[at].kept = k.Name
+        a.view.pages[at].keptAs = -1
+        if a.view.pages[at].ed.Changed() {
+            n++
+            if a.view.pages[at].file != "" {
+                a.view.pages[at].disk = k.Disk // saving warns when it was changed since
+            }
+        }
+        a.goAt(k.At)
+    }
+    if n > 0 {
+        a.view.note = fmt.Sprintf("%v not saved last time: here again, with Ctrl+Z to what is on disk", n)
     }
 }
 
@@ -484,6 +641,11 @@ func (a mut App) close() {
         }
     }
     a.quit = n == 0 || a.warned
+    if a.quit {
+        for i in 0..len(a.view.pages) {
+            a.letGo(i)
+        }
+    }
     if !a.quit {
         a.warned = true
         a.view.note = fmt.Sprintf("%v NOT SAVED: closing again throws the changes away", n)
@@ -846,6 +1008,9 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Close {
             a.close()
         }
+        x11.Event.Gone {
+            a.quit = true // the texts stay kept
+        }
         x11.Event.Resize(w, h) {
             a.resized = a.resized || w != a.out.W || h != a.out.H
         }
@@ -927,7 +1092,7 @@ func main() error {
     let fonts = make(chan Loaded, 1)
     thread.Spawn(loadFont(fonts))
     let title = "goosedit"
-    let win, ?werr = x11.Open(title, 1100, 760)
+    let win, ?werr = x11.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
     let mut loaded, _ = recv(fonts)
@@ -953,6 +1118,19 @@ func main() error {
             a.open(name)
         }
     }
+    if !stats {
+        let dir, derr = keep.Dir()
+        if derr == error.No {
+            a.keeper = []keep.Keeper{keep.Start(dir, func() { x11.Wake(conn, u32(id)) })}
+            if len(args) == 1 {
+                a.again(keep.Session(dir))
+            }
+            a.recover(keep.Left(dir))
+        } else {
+            a.view.note = fmt.Sprintf("Unsaved work is NOT kept: %v", derr)
+        }
+        a.sessions = len(args) == 1 || a.view.folder
+    }
     let opened = time.Since(start)
     a.name()
     let mut dirty = true
@@ -968,6 +1146,7 @@ func main() error {
     for !a.quit {
         let mut e = a.win.Poll()
         if e is x11.Event.None && !dirty {
+            a.keep()
             e = a.win.Wait()
             last = time.Now()
         }
@@ -1013,6 +1192,10 @@ func main() error {
             fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(a.view.quads), "pieces,", a.view.pages[a.view.at].ed.Doc.Lines(), "lines")
             return error.No
         }
+    }
+    if len(a.keeper) > 0 {
+        a.keep()
+        a.keeper[0].End()
     }
     return error.No
 }

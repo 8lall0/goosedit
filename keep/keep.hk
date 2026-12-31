@@ -1,0 +1,180 @@
+// Package keep holds on disk what is not saved yet, and what was open, for a
+// goosedit that ended without asking.
+module keep
+
+import "bytes"
+import "encoding/json"
+import "fmt"
+import "os"
+import "path/filepath"
+import "slices"
+import "strconv"
+import "strings"
+import "thread"
+
+// Kept is a text that was not saved.
+struct Kept {
+    File string `json:"file"` // "" for one without a file
+    Disk i64    `json:"disk"` // when the file was last changed, as it was known
+    At   i64    `json:"at"`   // the caret
+    Text []u8   `json:"-"`
+    Name string `json:"-"` // of the file that keeps it
+}
+
+enum job {
+    put(string, string, Kept) // under a name, in place of another
+    drop(string)
+    session(string)
+    end
+}
+
+// Keeper writes in a thread of its own, one thing after the other.
+struct Keeper {
+    jobs     chan job
+    done     chan bool
+    Failures chan string // why something could not be kept
+}
+
+// Dir is where things are kept, made when it is not there. Only its owner may
+// look: these are the texts of files that may be private.
+func Dir() (string, error) {
+    let mut base = os.Getenv("XDG_STATE_HOME")
+    if base == "" {
+        let home, ?err = os.UserHomeDir()
+        base = filepath.Join(home, ".local", "state")
+    }
+    let dir = filepath.Join(base, "goosedit")
+    let ?err = os.MkdirAll(dir)
+    let ?cerr = os.Chmod(dir, os.FileMode(448)) // 0700
+    return dir, error.No
+}
+
+// Start starts the thread; wake is called when there is a failure to tell.
+func Start(dir string, wake own func()) Keeper {
+    let k = Keeper{ jobs: make(chan job, 64), done: make(chan bool, 1), Failures: make(chan string, 64) }
+    thread.Spawn(work(dir, k.jobs, k.done, k.Failures, wake))
+    return k
+}
+
+// Put keeps t under name, and then lets go of the one named instead.
+func (k Keeper) Put(name string, instead string, t own Kept) {
+    send(k.jobs, job.put(name, instead, t))
+}
+
+// Drop lets go of what name keeps.
+func (k Keeper) Drop(name string) {
+    send(k.jobs, job.drop(name))
+}
+
+// Session keeps what was open.
+func (k Keeper) Session(s string) {
+    send(k.jobs, job.session(s))
+}
+
+// End waits until all is written.
+func (k Keeper) End() {
+    send(k.jobs, job.end)
+    let _, _ = recv(k.done)
+}
+
+// write writes a new file and puts it in place of the one at name.
+func write(name string, a []u8, b []u8) error {
+    let fresh = name + ".new"
+    let mut f, ?err = os.OpenFile(fresh, os.O_WRONLY | os.O_CREATE | os.O_TRUNC, os.FileMode(384)) // 0600
+    let _, ?aerr = f.Write(a)
+    let _, ?berr = f.Write(b)
+    let ?serr = f.Sync()
+    let ?cerr = f.Close()
+    return os.Rename(fresh, name)
+}
+
+func writeText(dir string, name string, t Kept) error {
+    let mut head, ?err = json.Marshal(t)
+    append(mut head, u8('\n'))
+    return write(filepath.Join(dir, name), head, t.Text)
+}
+
+func work(dir string, jobs chan job, done chan bool, failures chan string, wake own func()) {
+    for j in jobs {
+        let mut err = error.No
+        match j {
+            job.put(name, instead, t) {
+                err = writeText(dir, name, t)
+                if err == error.No && instead != "" && instead != name {
+                    let _ = os.Remove(filepath.Join(dir, instead))
+                }
+            }
+            job.drop(name) {
+                let _ = os.Remove(filepath.Join(dir, name))
+            }
+            job.session(s) {
+                err = write(filepath.Join(dir, "session"), []u8(s), []u8{})
+            }
+            job.end {
+                send(done, true)
+                return
+            }
+        }
+        if err != error.No {
+            select {
+                send(failures, fmt.Sprint(err)) {
+                }
+                else {
+                }
+            }
+            wake()
+        }
+    }
+}
+
+// Name is the name for the nth text this goosedit keeps.
+func Name(n i64) string {
+    return fmt.Sprintf("text-%v-%v", os.Getpid(), n)
+}
+
+// runs reports whether the goosedit that kept name still runs.
+func runs(name string) bool {
+    let parts = strings.Split(name, "-")
+    if len(parts) != 3 || parts[1] == str(os.Getpid()) {
+        return false // (an earlier one that had our number)
+    }
+    let of, err = os.ReadFile("/proc/" + parts[1] + "/comm")
+    return err == error.No && bytes.HasPrefix(of, []u8("goosedit"))
+}
+
+// Left are the texts that goosedits no longer running did not save.
+func Left(dir string) []Kept {
+    let mut out []Kept
+    let found, _ = os.ReadDir(dir)
+    let mut names []string
+    for e in found {
+        if strings.HasPrefix(e.Name(), "text-") && !strings.HasSuffix(e.Name(), ".new") && !runs(e.Name()) {
+            append(mut names, e.Name())
+        }
+    }
+    slices.SortFunc(mut names, func(a string, b string) i64 { return number(a) - number(b) })
+    for n in names {
+        let b, err = os.ReadFile(filepath.Join(dir, n))
+        let head, text, ok = bytes.Cut(b, []u8("\n"))
+        let mut t = Kept{}
+        if err != error.No || !ok || json.Unmarshal(clone(head), mut t) != error.No {
+            continue // left where it is, for a person to look at
+        }
+        t.Text = clone(text)
+        t.Name = n
+        append(mut out, t)
+    }
+    return out
+}
+
+func number(name string) i64 {
+    let n, _ = strconv.ParseInt(name[strings.LastIndex(name, "-") + 1:], 10)
+    return n
+}
+
+// Session is what was open, "" when that is not known.
+func Session(dir string) string {
+    let b, _ = os.ReadFile(filepath.Join(dir, "session"))
+    let s, _ = string(b)
+    return s
+}

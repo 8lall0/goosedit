@@ -48,6 +48,7 @@ enum Event {
     None // nothing waits
     Other
     Close
+    Gone // the X server went away
     Expose
     Resize(i64, i64)
     Key(i64, i64, string) // the key's sign (Left...), the modifiers held, what it types
@@ -120,8 +121,8 @@ func bytes4(v u32) []u8 {
     return []u8{u8(v & 255), u8(v >> 8 & 255), u8(v >> 16 & 255), u8(v >> 24)}
 }
 
-// Open opens a window of w x h pixels.
-func Open(title string, w i64, h i64) (Window, error) {
+// Open opens a window of w x h pixels; quiet, it does not take the keyboard.
+func Open(title string, w i64, h i64, quiet bool) (Window, error) {
     let conn = xcb_connect(0, 0)
     if xcb_connection_has_error(conn) != 0 {
         return Window{}, error("x11: no display")
@@ -153,6 +154,10 @@ func Open(title string, w i64, h i64) (Window, error) {
         return Window{}, error("x11: cannot read the keyboard's layout")
     }
     win.keys = xkb_x11_state_new_from_device(keymap, conn, board)
+    if quiet {
+        // for tests: the keyboard stays with the window that has it
+        let _ = xcb_change_property(conn, 0, win.id, win.atom("_NET_WM_USER_TIME"), 6, 32, 1, bytes4(0))
+    }
     let _ = xcb_map_window(conn, win.id)
     let _ = xcb_flush(conn)
     return win, error.No
@@ -180,7 +185,7 @@ func (w mut Window) Poll() Event {
 func (w mut Window) Wait() Event {
     let e = xcb_wait_for_event(w.conn)
     if e == 0 {
-        return Event.Close // the server went away
+        return Event.Gone
     }
     return w.read(e)
 }
@@ -188,7 +193,7 @@ func (w mut Window) Wait() Event {
 func (w mut Window) read(e i64) Event {
     if e == 0 {
         if xcb_connection_has_error(w.conn) != 0 {
-            return Event.Close
+            return Event.Gone
         }
         return Event.None
     }
