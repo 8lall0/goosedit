@@ -31,7 +31,7 @@ def send(kind, code, state=0, x=0, y=0):
     X.XSendEvent(d, w, 0, 0, C.byref(e)); X.XSync(d, 0)
 def key(name):
     *mods, k = name.split('+')
-    state = sum({'shift': 1, 'ctrl': 4, 'alt': 8}[m] for m in mods)
+    state = sum({'shift': 1, 'ctrl': 4, 'alt': 8, 'altgr': 128}[m] for m in mods)
     send(2, X.XKeysymToKeycode(d, X.XStringToKeysym(k.encode())), state)
 for a in sys.argv[2:]:
     v = a.split(':', 1)[-1]
