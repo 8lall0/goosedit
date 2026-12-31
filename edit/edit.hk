@@ -45,6 +45,7 @@ struct Editor {
     group   i64
     typing  bool // the last step was typing, and more typing joins it
     touched i64  // the first place changed since Touched was asked
+    Version i64  // changes with each edit
     saved   i64  // how many steps were done when it was saved, -1: gone
 }
 
@@ -446,6 +447,7 @@ func (e mut Editor) apply(changes own []change, typed bool) {
         append(mut after, Sel{ Anchor: at, Head: at, want: -1 })
         shift += len(c.new) - len(c.old)
     }
+    e.Version++
     swap(mut e.Doc, mut e.touched, changes, false)
     if e.saved > len(e.done) {
         e.saved = -1
@@ -511,6 +513,7 @@ func (e mut Editor) Undo() {
         let last = len(e.done) - 1
         let s = clone(e.done[last])
         truncate(mut e.done, last)
+        e.Version++
         swap(mut e.Doc, mut e.touched, s.changes, true)
         e.Sels = clone(s.before)
         append(mut e.undone, s)
@@ -529,6 +532,7 @@ func (e mut Editor) Redo() {
         let last = len(e.undone) - 1
         let s = clone(e.undone[last])
         truncate(mut e.undone, last)
+        e.Version++
         swap(mut e.Doc, mut e.touched, s.changes, false)
         e.Sels = clone(s.after)
         append(mut e.done, s)

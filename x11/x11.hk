@@ -1,6 +1,8 @@
 // Package x11 is a window on X11, with its events.
 module x11
 
+import "slices"
+
 // libxcb's functions. Its pointers are i64 here and never leave this module,
 // but for Handles, which Vulkan needs.
 func free(p i64)
@@ -277,6 +279,17 @@ func (w Window) key(code u32, state i64) Event {
         }
     }
     return Event.Key(sym, state & 0xff, typed)
+}
+
+// Wake makes a Wait on the window of these handles return. Any thread may call
+// it: xcb takes calls from all.
+func Wake(conn i64, id u32) {
+    let mut e = make([]u8, 32)
+    e[0] = 33 // a client message, of type 0
+    e[1] = 8
+    slices.Replace(mut e, 4, 8, bytes4(id))
+    xcb_send_event(conn, 0, id, 0, e)
+    xcb_flush(conn)
 }
 
 // Copy puts b in the clipboard: others ask this window for it.

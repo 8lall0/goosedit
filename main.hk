@@ -10,7 +10,9 @@ import "gpu"
 import "math"
 import "os"
 import "os/exec"
+import "os/signal"
 import "path/filepath"
+import "problems"
 import "slices"
 import "strings"
 import "text"
@@ -60,6 +62,8 @@ struct App {
     quit     bool
     resized  bool
     dragging bool
+    honk     []problems.Honk // the running honk lsp, if it runs
+    asked    bool            // it was started, or could not be
 }
 
 // changedAt is when a file was last changed, 0 when it is not there.
@@ -106,7 +110,7 @@ func (a mut App) open(name string) {
         a.view.note = fmt.Sprintf("Not opened: %v", err)
         return
     }
-    let page = Page{ ed: edit.New(doc), file: file, disk: disk, honk: isHonk(file) }
+    let page = Page{ ed: edit.New(doc), file: file, disk: disk, honk: isHonk(file), told: -1 }
     // an untouched text without a file makes room
     let at = a.view.at
     if a.view.pages[at].file == "" && !a.view.pages[at].ed.Changed() && a.view.pages[at].ed.Doc.Len() == 0 {
@@ -143,6 +147,9 @@ func (a mut App) save() {
     }
     a.view.pages[at].ed.Saved()
     a.view.pages[at].disk = changedAt(file)
+    if len(a.honk) > 0 && a.view.pages[at].told >= 0 {
+        a.honk[0].Tell(file, problems.Change.Saved)
+    }
 }
 
 func (a mut App) saveAs(name string) {
@@ -158,10 +165,78 @@ func (a mut App) saveAs(name string) {
         a.view.note = "NOT SAVED: there is a file with this name already"
         return
     }
+    a.forget(a.view.at)
     a.view.pages[a.view.at].file = file
     a.view.pages[a.view.at].disk = 0
     a.view.pages[a.view.at].honk = isHonk(file)
     a.save()
+}
+
+// start runs honk lsp, for the errors in Honk files.
+func (a mut App) start() {
+    a.asked = true
+    let mut name = os.Getenv("GOOSEDIT_HONK")
+    if name == "" {
+        name = "honk"
+    }
+    let conn, id = a.win.Handles()
+    let h, err = problems.Start(name, func() { x11.Wake(conn, u32(id)) })
+    if err != error.No {
+        a.view.note = fmt.Sprintf("No errors are shown: %v (honk has to be in PATH)", err)
+        return
+    }
+    append(mut a.honk, h)
+}
+
+// tell keeps honk up to date with the texts, and takes its reports.
+func (a mut App) tell() {
+    for i in 0..len(a.view.pages) {
+        let v = a.view.pages[i].ed.Version
+        // (one over a megabyte is not worth a check at every key)
+        if v == a.view.pages[i].told || !strings.HasSuffix(a.view.pages[i].file, ".hk") || a.view.pages[i].ed.Doc.Len() > 1 << 20 {
+            continue
+        }
+        if !a.asked {
+            a.start()
+        }
+        if len(a.honk) == 0 {
+            return
+        }
+        let b = a.view.pages[i].ed.Doc.Get(0, a.view.pages[i].ed.Doc.Len())
+        if a.view.pages[i].told < 0 {
+            a.honk[0].Tell(a.view.pages[i].file, problems.Change.Opened(b))
+        } else {
+            a.honk[0].Tell(a.view.pages[i].file, problems.Change.Edited(b))
+        }
+        a.view.pages[i].told = v
+    }
+    for len(a.honk) > 0 {
+        select {
+            let r, _ = recv(a.honk[0].Reports) {
+                if r.File == "" {
+                    a.view.note = "honk lsp ended: errors are no longer shown"
+                    truncate(mut a.honk, 0)
+                }
+                for i in 0..len(a.view.pages) {
+                    if r.File == "" || a.view.pages[i].file == r.File {
+                        a.view.pages[i].marks = clone(r.Problems)
+                    }
+                }
+            }
+            else {
+                return
+            }
+        }
+    }
+}
+
+// forget tells honk that page i is not edited any more.
+func (a mut App) forget(i i64) {
+    if len(a.honk) > 0 && a.view.pages[i].told >= 0 {
+        a.honk[0].Tell(a.view.pages[i].file, problems.Change.Closed)
+    }
+    a.view.pages[i].told = -1
+    truncate(mut a.view.pages[i].marks, 0)
 }
 
 // bar opens the bar at the bottom, asking prompt.
@@ -180,6 +255,7 @@ func (a mut App) closeTab(i i64) {
         a.view.note = "NOT SAVED: Ctrl+S saves, closing again throws the changes away"
         return
     }
+    a.forget(i)
     if len(a.view.pages) == 1 {
         a.view.pages[0] = blank()
         return
@@ -191,7 +267,7 @@ func (a mut App) closeTab(i i64) {
 }
 
 func blank() Page {
-    return Page{ ed: edit.New(text.New([]u8{})) }
+    return Page{ ed: edit.New(text.New([]u8{})), told: -1 }
 }
 
 func (a mut App) close() {
@@ -532,6 +608,10 @@ func (a mut App) take(e x11.Event) {
             a.view.note = ""
             if a.view.asking && a.view.prompt == GoTo {
                 a.view.asking = false
+                let i = a.view.foundAt(x, y)
+                if i >= 0 {
+                    a.open(filepath.Join(a.view.tree.Entries[0].Path, a.view.found[i]))
+                }
                 return
             }
             a.press(x, y, mods)
@@ -574,6 +654,8 @@ func read(name string) (text.Doc, error) {
 func main() error {
     let start = time.Now()
     let args = os.Args()
+    // writing to a honk lsp that ended must not end goosedit, with its texts
+    let _pipes = signal.Notify(make(chan os.Signal, 1), signal.SIGPIPE)
     let stats = os.Getenv("GOOSEDIT_STATS") != ""
     let data, ?ferr = fontFile()
     let f, ?perr = font.Parse(data)
@@ -631,6 +713,9 @@ func main() error {
         a.view.w = f64(a.out.W)
         a.view.h = f64(a.out.H)
         a.name()
+        if frames > 0 {
+            a.tell()
+        }
         let at = a.view.at
         if trip > 0 {
             a.view.pages[at].goal += a.view.lineH * 7.0
@@ -653,7 +738,7 @@ func main() error {
             fmt.Println("files read after", opened, "first picture after", time.Since(start))
         }
         a.resized = !same
-        dirty = !still || !whole || a.resized || trip > 0
+        dirty = !still || !whole || a.resized || trip > 0 || frames == 1
         if stats && trip == 0 && !dirty {
             fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(a.view.quads), "pieces,", a.view.pages[a.view.at].ed.Doc.Lines(), "lines")
             return error.No

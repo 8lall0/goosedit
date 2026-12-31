@@ -7,8 +7,11 @@ import "font"
 import "gpu"
 import "math"
 import "path/filepath"
+import "problems"
+import "strings"
 import "syntax"
 import "tree"
+import "unicode"
 import "unicode/utf8"
 
 // colors are 0xAABBGGRR
@@ -23,6 +26,7 @@ let Type u32 = 0xffd0c36c
 let Call u32 = 0xff8fd4ec
 let Mark u32 = 0xff5a4028
 let Now u32 = 0xff2a221d
+let Wrong u32 = 0xff6a6af0
 let Caret u32 = 0xff66b8f0
 let Bar u32 = 0x60a09088
 
@@ -77,14 +81,16 @@ func (g mut Glyphs) slot(r rune, out mut gpu.Gpu) Slot {
 // Page is an open text.
 struct Page {
     ed     edit.Editor
-    file   string // "" for a text without a file
-    disk   i64    // when the file was last changed, as far as we know
-    honk   bool   // the text is Honk: color it
-    states []u8   // the syntax state before each line, as far as looked at
-    top    f64    // the pixel of the text at the area's top
-    goal   f64    // where top is moving to
-    over   f64    // the pixels scrolled sideways
-    warned bool   // closing it with changes was tried once
+    file   string             // "" for a text without a file
+    disk   i64                // when the file was last changed, as far as we know
+    honk   bool               // the text is Honk: color it
+    states []u8               // the syntax state before each line, as far as looked at
+    top    f64                // the pixel of the text at the area's top
+    goal   f64                // where top is moving to
+    over   f64                // the pixels scrolled sideways
+    marks  []problems.Problem // what honk says is wrong
+    told   i64                // the edit honk was told of last, -1 for not the file yet
+    warned bool               // closing it with changes was tried once
 }
 
 // title is the page's name for its tab.
@@ -368,6 +374,7 @@ func (v mut View) build(out mut gpu.Gpu) bool {
             v.box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, Caret)
         }
     }
+    v.underline(left, first, last, shift)
     // the line numbers, over what is scrolled under them
     if v.pages[v.at].over > 0.0 {
         v.box(x0, v.y0(), edge - x0 - Pad / 2.0, v.h, Back)
@@ -375,7 +382,7 @@ func (v mut View) build(out mut gpu.Gpu) bool {
     truncate(mut v.spans, 0)
     for i in first..last {
         let num = str(i + 1)
-        v.text([]u8(num), x0 + Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, Faint, mut out)
+        v.text([]u8(num), x0 + Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, v.inkOf(i), mut out)
     }
     let end = v.end()
     if end > 0.0 {
@@ -390,12 +397,17 @@ func (v mut View) build(out mut gpu.Gpu) bool {
         v.chooser(mut out)
         return whole
     }
-    if v.asking || v.note != "" {
+    let mut note = clone(v.note)
+    let mut ink = Caret
+    if note == "" && !v.asking {
+        note, ink = v.wrong()
+    }
+    if v.asking || note != "" {
         let y = v.h - v.lineH - 10.0
         v.box(0.0, y, w, v.lineH + 10.0, Now)
         truncate(mut v.spans, 0)
         if !v.asking {
-            v.text([]u8(v.note), Pad, y + 5.0, w, Caret, mut out)
+            v.text([]u8(note), Pad, y + 5.0, w, ink, mut out)
             return whole
         }
         let mut ask = v.prompt + v.query
@@ -406,6 +418,115 @@ func (v mut View) build(out mut gpu.Gpu) bool {
         v.box(Pad + f64(edit.Width([]u8(v.prompt + v.query))) * v.cell, y + 5.0, 2.0, v.lineH, Caret)
     }
     return whole
+}
+
+// marked is the first error in line, or warning when it has only those; -1 for
+// none.
+func (v View) marked(line i64) i64 {
+    let mut found = -1
+    for i, p in v.pages[v.at].marks {
+        if p.Line == line && (found < 0 || p.Error && !v.pages[v.at].marks[found].Error) {
+            found = i
+        }
+    }
+    return found
+}
+
+func colorFor(p problems.Problem) u32 {
+    if p.Error {
+        return Wrong
+    }
+    return Caret
+}
+
+// inkOf is the color of a line's number.
+func (v View) inkOf(line i64) u32 {
+    let i = v.marked(line)
+    if i < 0 {
+        return Faint
+    }
+    return colorFor(v.pages[v.at].marks[i])
+}
+
+// wrong is what is said about the last caret's line.
+func (v View) wrong() (string, u32) {
+    let line = v.pages[v.at].ed.Doc.LineOf(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)
+    let i = v.marked(line)
+    if i < 0 {
+        return "", Ink
+    }
+    let first, _, _ = strings.Cut(v.pages[v.at].marks[i].Message, "\n")
+    return clone(first), colorFor(v.pages[v.at].marks[i])
+}
+
+// underline draws a line under what is wrong.
+func (v mut View) underline(left f64, first i64, last i64, shift f64) {
+    // shortcut: until honk's next answer the marks stay where they were, not
+    // moving with what is typed above them
+    for m in clone(v.pages[v.at].marks) {
+        if m.Line < first || m.Line >= last {
+            continue
+        }
+        let b = v.pages[v.at].ed.Doc.Line(m.Line, 65536)
+        let from = column(b, m.Col)
+        let mut to = edit.Width(b)
+        if m.EndLine == m.Line {
+            to = min(column(b, m.EndCol), to)
+            if m.EndCol == m.Col + 1 {
+                to = edit.Width(b[:wordEnd(b, m.Col)]) // honk marks where a word starts
+            }
+        }
+        v.box(left + f64(from) * v.cell, math.Floor(f64(m.Line + 1) * v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m))
+    }
+}
+
+// column is the column in line b of what is at its UTF-16 unit units.
+func column(b []u8, units i64) i64 {
+    let mut left = units
+    let mut i = 0
+    for i < len(b) && left > 0 {
+        let _, n = utf8.DecodeRune(b[i:])
+        i += n
+        left--
+        if n == 4 {
+            left--
+        }
+    }
+    return edit.Width(b[:i])
+}
+
+// wordEnd is the end of the word at the UTF-16 unit units of line b, at least
+// one character on.
+func wordEnd(b []u8, units i64) i64 {
+    let mut i = 0
+    let mut left = units
+    for i < len(b) {
+        let r, n = utf8.DecodeRune(b[i:])
+        if left < 0 && !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+            return i
+        }
+        if left <= 0 {
+            if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+                return i + n
+            }
+            left = -1
+        } else {
+            left -= 1 + n / 4
+            left = max(left, 0)
+        }
+        i += n
+    }
+    return i
+}
+
+// foundAt is the file of Ctrl+P's list at a pixel, -1 for none.
+func (v View) foundAt(x i64, y i64) i64 {
+    let w = min(v.w - 2.0 * Pad, 640.0)
+    let i = i64(math.Floor((f64(y) - 8.0) / (v.lineH + 4.0))) - 1
+    if math.Abs(f64(x) - v.w / 2.0) > w / 2.0 || i < 0 || i >= len(v.found) {
+        return -1
+    }
+    return i
 }
 
 // chooser draws the files Ctrl+P found.

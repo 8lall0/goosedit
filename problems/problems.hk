@@ -1,0 +1,232 @@
+// Package problems asks honk lsp for the errors in Honk files while they are
+// edited.
+module problems
+
+import "bufio"
+import "encoding/json"
+import "fmt"
+import "io"
+import "os"
+import "os/exec"
+import "strconv"
+import "strings"
+import "thread"
+
+// Problem is an error or a warning, from a place to another: lines and
+// columns from 0, the columns in UTF-16 units.
+struct Problem {
+    Line    i64
+    Col     i64
+    EndLine i64
+    EndCol  i64
+    Error   bool
+    Message string
+}
+
+// Report is all that is wrong with a file now. File is "" when honk ended.
+struct Report {
+    File     string
+    Problems []Problem
+}
+
+// Change is what happened to a file.
+enum Change {
+    Opened([]u8) // its text
+    Edited([]u8)
+    Saved
+    Closed
+}
+
+struct note {
+    file   string
+    change Change
+}
+
+// Honk is a running honk lsp.
+struct Honk {
+    notes   chan note
+    Reports chan Report
+}
+
+// what is read of its messages
+struct place {
+    Line      i64 `json:"line"`
+    Character i64 `json:"character"`
+}
+
+struct span {
+    Start place `json:"start"`
+    End   place `json:"end"`
+}
+
+struct diagnostic {
+    Range    span   `json:"range"`
+    Severity i64    `json:"severity"`
+    Message  string `json:"message"`
+}
+
+struct params {
+    Uri         string       `json:"uri"`
+    Diagnostics []diagnostic `json:"diagnostics"`
+}
+
+struct message {
+    Method string `json:"method"`
+    Params params `json:"params"`
+}
+
+// Start runs the compiler honk as a language server; wake is called when a
+// report is ready.
+func Start(honk string, wake own func()) (Honk, error) {
+    let mut c = exec.Command(honk, "lsp")
+    let in, ?ierr = c.StdinPipe()
+    let out, ?oerr = c.StdoutPipe()
+    let ?err = c.Start()
+    let h = Honk{ notes: make(chan note, 256), Reports: make(chan Report, 256) }
+    thread.Spawn(write(in, h.notes))
+    thread.Spawn(listen(c, out, h.Reports, wake))
+    return h, error.No
+}
+
+// Tell passes on what happened to file.
+func (h Honk) Tell(file string, change own Change) {
+    send(h.notes, note{ file: file, change: change })
+}
+
+// uri is file as the server wants it.
+func uri(file string) string {
+    let mut out = "file://"
+    for c in []u8(file) {
+        if c <= ' ' || c >= 0x7f || c == '%' || c == '#' || c == '?' {
+            out += fmt.Sprintf("%%%02X", c)
+        } else {
+            out += str(rune(c))
+        }
+    }
+    return out
+}
+
+func pathOf(uri string) string {
+    let mut out []u8
+    let s = strings.TrimPrefix(uri, "file://")
+    let mut i = 0
+    for i < len(s) {
+        if s[i] == '%' && i + 2 < len(s) {
+            let v, err = strconv.ParseInt(s[i + 1:i + 3], 16)
+            if err == error.No {
+                append(mut out, u8(v))
+                i += 3
+                continue
+            }
+        }
+        append(mut out, s[i])
+        i++
+    }
+    let file, _ = string(out)
+    return file
+}
+
+// quoted is s as JSON.
+func quoted(s string) string {
+    let b, _ = json.Marshal(s)
+    let q, _ = string(b)
+    return q
+}
+
+func call(method string, params string) string {
+    let body = `{"jsonrpc":"2.0","method":"` + method + `","params":` + params + "}"
+    return fmt.Sprintf("Content-Length: %v\r\n\r\n%v", len(body), body)
+}
+
+func say(n note) string {
+    let at = `{"textDocument":{"uri":` + quoted(uri(n.file))
+    match n.change {
+        Change.Opened(b) {
+            let s, err = string(b)
+            if err != error.No {
+                return ""
+            }
+            return call("textDocument/didOpen", at + `,"languageId":"honk","version":1,"text":` + quoted(s) + "}}")
+        }
+        Change.Edited(b) {
+            let s, err = string(b)
+            if err != error.No {
+                return ""
+            }
+            return call("textDocument/didChange", at + `,"version":1},"contentChanges":[{"text":` + quoted(s) + "}]}")
+        }
+        Change.Saved {
+            return call("textDocument/didSave", at + "}}")
+        }
+        Change.Closed {
+            return call("textDocument/didClose", at + "}}")
+        }
+    }
+}
+
+func write(in own os.File, notes chan note) {
+    let mut to = in
+    let hello = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}`
+    let _, first = to.WriteString(fmt.Sprintf("Content-Length: %v\r\n\r\n%v", len(hello), hello) + call("initialized", "{}"))
+    let mut works = first == error.No
+    for n in notes {
+        // (after an error the notes are still taken, for Tell not to wait)
+        if works {
+            let _, err = to.WriteString(say(n))
+            works = err == error.No
+        }
+    }
+}
+
+func listen(c own exec.Cmd, out own os.File, reports chan Report, wake own func()) {
+    let mut cmd = c
+    let mut r = bufio.NewReader(out)
+    for {
+        let b, ok = read(mut r)
+        if !ok {
+            break
+        }
+        let mut m = message{}
+        if json.Unmarshal(b, mut m) != error.No || m.Method != "textDocument/publishDiagnostics" {
+            continue
+        }
+        send(reports, report(m.Params))
+        wake()
+    }
+    let _ = cmd.Wait()
+    send(reports, Report{})
+    wake()
+}
+
+func report(p params) Report {
+    let mut ps []Problem
+    for d in p.Diagnostics {
+        append(mut ps, Problem{ Line: d.Range.Start.Line, Col: d.Range.Start.Character, EndLine: d.Range.End.Line, EndCol: d.Range.End.Character, Error: d.Severity <= 1, Message: d.Message })
+    }
+    return Report{ File: pathOf(p.Uri), Problems: ps }
+}
+
+// read reads a message: headers, an empty line, then its bytes.
+func read(r mut bufio.Reader) ([]u8, bool) {
+    let mut n = 0
+    for {
+        let line, err = r.ReadString('\n')
+        if err != error.No {
+            return []u8{}, false
+        }
+        let l = strings.ToLower(strings.TrimSpace(line))
+        if l == "" {
+            break
+        }
+        if strings.HasPrefix(l, "content-length:") {
+            let v, perr = strconv.ParseInt(strings.TrimSpace(l[15:]), 10)
+            if perr != error.No || v < 0 || v > 1 << 28 {
+                return []u8{}, false
+            }
+            n = v
+        }
+    }
+    let mut b = make([]u8, n)
+    let _, err = io.ReadFull(mut r, mut b)
+    return b, err == error.No
+}

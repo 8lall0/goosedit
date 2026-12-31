@@ -1,0 +1,44 @@
+module problems
+
+import "os"
+import "path/filepath"
+import "testing"
+
+func TestHonk(t mut testing.T) {
+    let honk = os.Getenv("GOOSEDIT_HONK")
+    if honk == "" {
+        t.Skip("GOOSEDIT_HONK is not set")
+    }
+    let dir = filepath.Join(t.TempDir(), "a b")
+    let file = filepath.Join(dir, "main.hk")
+    let _ = os.MkdirAll(dir)
+    let _ = os.WriteFile(filepath.Join(dir, "honk.mod"), []u8("module x\n"))
+    let _ = os.WriteFile(file, []u8("module main\n\nfunc main() {\n}\n"))
+    let h, err = Start(honk, func() {})
+    if err != error.No {
+        t.Fatalf("%v", err)
+    }
+    // (a file without errors gets no report until it had some)
+    h.Tell(file, Change.Opened([]u8("module main\n\nfunc main() {\n}\n")))
+    h.Tell(file, Change.Edited([]u8("module main\n\nfunc main() {\n    let x = nope\n}\n")))
+    let mut r, _ = recv(h.Reports)
+    if r.File != file || len(r.Problems) == 0 || r.Problems[0].Line != 3 || r.Problems[0].Col != 8 || !r.Problems[0].Error {
+        t.Errorf("%v", r)
+    }
+    h.Tell(file, Change.Edited([]u8("module main\n\nfunc main() {\n}\n")))
+    r, _ = recv(h.Reports)
+    if r.File != file || len(r.Problems) != 0 {
+        t.Errorf("%v", r)
+    }
+}
+
+func TestURI(t mut testing.T) {
+    for f in []string{"/a b/100%/é#?.hk", "/plain/x.hk"} {
+        if pathOf(uri(f)) != f {
+            t.Errorf("%v %v", f, uri(f))
+        }
+    }
+    if uri("/a é") != "file:///a%20%C3%A9" {
+        t.Errorf("%v", uri("/a é"))
+    }
+}
