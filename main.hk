@@ -13,6 +13,7 @@ import "os/exec"
 import "os/signal"
 import "path/filepath"
 import "pattern"
+import "goose"
 import "keep"
 import "problems"
 import "run"
@@ -81,8 +82,11 @@ struct App {
     warned   bool // closing with changes was tried once
     quit     bool
     dragging bool
-    closed   []Spot        // tabs closed, the last one last
-    chord    bool          // Ctrl+K was pressed: the next key completes it
+    closed   []Spot // tabs closed, the last one last
+    chord    bool   // Ctrl+K was pressed: the next key completes it
+    pull     f64    // how far a pixel of a drag at the right scrolls, 0: none
+    pulled   f64    // where it began, and how far down the text was
+    pullTop  f64
     tabbing  bool          // a tab is dragged, the one shown
     keeper   []keep.Keeper // none when nothing is kept
     names    i64           // how many names it was given
@@ -1146,6 +1150,22 @@ func (a mut App) symbols() {
     a.choose()
 }
 
+// fold hides the lines under the caret's, or shows them again; all does it to
+// every one, open shows all.
+func (a mut App) fold(all bool, open bool) {
+    let line = a.view.pages[a.view.at].ed.Doc.LineOf(a.spot().At)
+    if open {
+        a.view.pages[a.view.at].ed.UnfoldAll()
+    } else if all {
+        if !a.view.pages[a.view.at].ed.FoldAll() {
+            a.view.note = "This text is too long for that"
+        }
+    } else if !a.view.pages[a.view.at].ed.Unfold(line) && !a.view.pages[a.view.at].ed.Fold() {
+        a.view.note = "Nothing to fold here"
+    }
+    a.view.show()
+}
+
 // second does what sym means after Ctrl+K, and reports whether it means
 // something.
 func (a mut App) second(sym i64) bool {
@@ -1288,6 +1308,10 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             } else {
                 a.step(1)
             }
+            return
+        }
+        x11.F8 {
+            a.fold(extend, ctrl)
             return
         }
         x11.F9 {
@@ -1471,7 +1495,8 @@ func (a mut App) goTo(sym i64) bool {
                 append(mut a.been, a.spot())
                 let to = a.view.pages[a.view.at].ed.Doc.Start(line)
                 a.view.pages[a.view.at].ed.Select(to, to)
-                a.view.pages[a.view.at].goal = f64(line) * a.view.lineH - a.view.room() / 3.0
+                a.view.pages[a.view.at].ed.Reveal()
+                a.view.pages[a.view.at].goal = a.view.down(line) - a.view.room() / 3.0
             } else if n > 0 && a.view.prompt == Commands {
                 a.view.prompt = ""
                 for c in AllCommands {
@@ -2113,8 +2138,32 @@ func (a mut App) press(x i64, y i64, mods i64) {
         }
         "map" {
             a.view.at = a.view.shown(hit.Row)
-            let line = a.view.mapTop(a.view.room()) + i64((f64(y) - a.view.y0()) / SmallLine)
-            a.view.pages[a.view.at].goal = f64(line) * a.view.lineH - a.view.room() / 2.0
+            // to the line there, and the caret with it; dragged on it scrolls
+            let h = a.view.room()
+            let lines = a.view.pages[a.view.at].ed.Doc.Lines()
+            let line = min(a.view.mapTop(h) + i64((f64(y) - a.view.y0()) / SmallLine), lines - 1)
+            let to = a.view.pages[a.view.at].ed.Doc.Start(line)
+            a.view.pages[a.view.at].ed.Select(to, to)
+            a.view.pages[a.view.at].ed.Reveal()
+            a.view.pages[a.view.at].goal = a.view.down(line) - h / 2.0
+            a.grab(y, max(min(h, f64(lines) * SmallLine) - h / a.view.lineH * SmallLine, 1.0))
+            return
+        }
+        "bar" {
+            a.view.at = a.view.shown(hit.Row)
+            let h = a.view.room()
+            let end = a.view.end()
+            let size = ui.Thumb(h, end + h)
+            let at = f64(y) - a.view.y0()
+            let thumb = (h - size) * a.view.pages[a.view.at].top / end
+            if at < thumb || at > thumb + size {
+                a.view.pages[a.view.at].goal = (at - size / 2.0) / max(h - size, 1.0) * end
+            }
+            a.grab(y, max(h - size, 1.0))
+            return
+        }
+        "folded" {
+            let _ = a.view.pages[a.view.at].ed.Unfold(hit.Row)
             return
         }
         else {
@@ -2131,6 +2180,13 @@ func (a mut App) press(x i64, y i64, mods i64) {
     }
     a.dragging = true
     a.view.pages[a.view.at].ed.Click(a.view.place(x, y), mods & x11.Shift != 0, mods & x11.Control != 0)
+}
+
+// grab begins a drag that scrolls the whole text in way pixels.
+func (a mut App) grab(y i64, way f64) {
+    a.pull = a.view.end() / way
+    a.pulled = f64(y)
+    a.pullTop = max(min(a.view.pages[a.view.at].goal, a.view.end()), 0.0)
 }
 
 // menuKey takes a key while a menu is open.
@@ -2274,7 +2330,10 @@ func (a mut App) take(e x11.Event) {
             }
         }
         x11.Event.Move(x, y) {
-            if a.tabbing {
+            if a.pull > 0.0 {
+                a.view.pages[a.view.at].goal = a.pullTop + (f64(y) - a.pulled) * a.pull
+                a.view.pages[a.view.at].top = max(min(a.view.pages[a.view.at].goal, a.view.end()), 0.0)
+            } else if a.tabbing {
                 let hit = a.u.At(f64(x), f64(y))
                 if (hit.Id == "tab" || hit.Id == "close") && hit.Row != a.view.at {
                     // only once the pointer would still be on it there
@@ -2303,6 +2362,7 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Release {
             a.view.pages[a.view.at].ed.Settle()
             a.dragging = false
+            a.pull = 0.0
             a.tabbing = false
             a.boxing = false
         }
@@ -2342,6 +2402,7 @@ func main() error {
     }
     let mut u, ?uerr = ui.Open(title, 1100, 760, s.Font, s.Size, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = u.Win.Handles()
+    u.Win.Icon(goose.Icon())
     u.Look = lookOf(s.Theme)
     let view = View{ map: s.Picture, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
     let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
@@ -2393,7 +2454,7 @@ func main() error {
         }
         for !(e is x11.Event.None) {
             // (a mouse that only passes by needs no new picture)
-            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.tabbing || a.view.menu.open || len(a.view.tip.lines) > 0
+            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.pull > 0.0 || a.tabbing || a.view.menu.open || len(a.view.tip.lines) > 0
             a.take(e)
             e = a.u.Win.Poll()
         }

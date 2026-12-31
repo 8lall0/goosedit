@@ -1,0 +1,222 @@
+module edit
+
+import "slices"
+
+// Lines hidden under the one before them. A row is a line that is seen, in
+// the order they show.
+
+// fold hides the lines from the one after line to last. Its text goes from
+// from, line's end, to to, last's end.
+struct fold {
+    line i64
+    last i64
+    from i64
+    to   i64
+}
+
+let MostFold = 200000 // lines of a text in which folds are looked for
+
+// Hidden reports whether line is under a fold.
+func (e Editor) Hidden(line i64) bool {
+    for f in e.folds {
+        if line > f.line && line <= f.last {
+            return true
+        }
+    }
+    return false
+}
+
+// Folded reports whether line has hidden ones under it.
+func (e Editor) Folded(line i64) bool {
+    for f in e.folds {
+        if f.line == line {
+            return true
+        }
+    }
+    return false
+}
+
+// Row is where line shows; a hidden one, where the line it is under does.
+func (e Editor) Row(line i64) i64 {
+    let mut row = line
+    for f in e.folds {
+        if line <= f.line {
+            break
+        }
+        row -= min(line, f.last) - f.line
+    }
+    return row
+}
+
+// LineAt is the line of a row.
+func (e Editor) LineAt(row i64) i64 {
+    let mut line = row
+    for f in e.folds {
+        if line <= f.line {
+            break
+        }
+        line += f.last - f.line
+    }
+    return line
+}
+
+func (e Editor) Rows() i64 {
+    let mut rows = e.Doc.Lines()
+    for f in e.folds {
+        rows -= f.last - f.line
+    }
+    return rows
+}
+
+// deep is how far in line starts, -1 for one with nothing in it.
+func (e Editor) deep(line i64) i64 {
+    let b = e.Doc.Line(line, 1024)
+    let n = blanks(b)
+    if n == len(b) || b[n] == '\r' || b[n] == '\n' {
+        return -1
+    }
+    return Width(b[:n])
+}
+
+// under is the last line farther in than line, of those that follow it; line
+// when there is none.
+func (e Editor) under(line i64) i64 {
+    let deep = e.deep(line)
+    let mut last = line
+    if deep < 0 {
+        return line
+    }
+    for i in line + 1..min(e.Doc.Lines(), line + MostFold) {
+        let d = e.deep(i)
+        if d > deep {
+            last = i
+        } else if d >= 0 {
+            break
+        }
+    }
+    return last
+}
+
+func (e mut Editor) hide(line i64, last i64) {
+    e.folds = slices.Concat(take(mut e.folds), []fold{fold{ line: line, last: last, from: e.Doc.End(line), to: e.Doc.End(last) }})
+    slices.SortFunc(mut e.folds, func(a fold, b fold) i64 { return a.line - b.line })
+    for i in 0..len(e.Sels) {
+        // a caret does not stay where it is not seen
+        let at = e.Doc.LineOf(e.Sels[i].Head)
+        if at > line && at <= last {
+            e.Sels[i] = Sel{ Anchor: e.Doc.End(line), Head: e.Doc.End(line), want: -1 }
+        }
+    }
+    e.join()
+}
+
+// Fold hides the lines that belong to the last caret's, or the block it is
+// in; it reports whether there is one.
+func (e mut Editor) Fold() bool {
+    let mut line = e.Doc.LineOf(e.Sels[len(e.Sels) - 1].Head)
+    if e.Folded(line) || e.under(line) == line {
+        let mut deep = e.deep(line)
+        for i in 0..MostFold {
+            line--
+            if line < 0 || i == MostFold - 1 {
+                return false
+            }
+            let d = e.deep(line)
+            if d >= 0 && (deep < 0 || d < deep) {
+                if e.under(line) > line {
+                    break
+                }
+                deep = d
+            }
+        }
+    }
+    let last = e.under(line)
+    let mut rest []fold // (those inside it go)
+    for f in e.folds {
+        if f.line < line || f.line > last {
+            append(mut rest, f)
+        }
+    }
+    e.folds = rest
+    e.hide(line, last)
+    return true
+}
+
+// FoldAll hides what is under each line that starts at the left, and reports
+// whether the text is small enough for it.
+func (e mut Editor) FoldAll() bool {
+    if e.Doc.Lines() > MostFold {
+        return false
+    }
+    e.folds = []fold{}
+    let mut line = 0
+    for line < e.Doc.Lines() {
+        let mut last = line
+        if e.deep(line) == 0 {
+            last = e.under(line)
+        }
+        if last > line {
+            e.hide(line, last)
+        }
+        line = last + 1
+    }
+    return true
+}
+
+func (e mut Editor) UnfoldAll() {
+    e.folds = []fold{}
+}
+
+// Unfold shows what is under line; it reports whether something was.
+func (e mut Editor) Unfold(line i64) bool {
+    let n = len(e.folds)
+    slices.DeleteFunc(mut e.folds, func(f fold) bool { return f.line == line })
+    return len(e.folds) < n
+}
+
+// Reveal shows the lines the carets are on.
+func (e mut Editor) Reveal() {
+    if len(e.folds) == 0 {
+        return
+    }
+    for s in clone(e.Sels) {
+        let line = e.Doc.LineOf(s.Head)
+        slices.DeleteFunc(mut e.folds, func(f fold) bool { return line > f.line && line <= f.last })
+    }
+}
+
+// refold moves the folds with changes just done, or undone (back); one that
+// is changed inside opens.
+func (e mut Editor) refold(changes []change, back bool) {
+    if len(e.folds) == 0 {
+        return
+    }
+    let mut out []fold
+    for f in take(mut e.folds) {
+        let mut from = f.from
+        let mut to = f.to
+        let mut whole = true
+        let mut shift = 0 // of the places before the change
+        for c in changes {
+            let mut at = c.at
+            let mut old = len(c.old)
+            let mut new = len(c.new)
+            if back {
+                at += shift
+                shift += new - old
+                old = len(c.new)
+                new = len(c.old)
+            }
+            if at + old <= f.from {
+                from += new - old
+                to += new - old
+            } else if at <= f.to {
+                whole = false
+            }
+        }
+        if whole {
+            append(mut out, fold{ line: e.Doc.LineOf(from), last: e.Doc.LineOf(to), from: from, to: to })
+        }
+    }
+    e.folds = out
+}

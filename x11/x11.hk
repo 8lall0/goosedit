@@ -94,6 +94,7 @@ let F4 = 0xffc1
 let F5 = 0xffc2
 let ShiftL = 0xffe1 // the first and the last of the keys held with others
 let SuperR = 0xffec
+let F8 = 0xffc5
 let F9 = 0xffc6
 let F6 = 0xffc3
 let Slash = 0xffaf // on the number pad
@@ -189,6 +190,16 @@ func (w Window) Title(title string) {
     let b = []u8(title)
     let _ = xcb_change_property(w.conn, 0, w.id, 39, 31, 8, u32(len(b)), b) // WM_NAME, for old programs
     let _ = xcb_change_property(w.conn, 0, w.id, w.atom("_NET_WM_NAME"), w.utf8, 8, u32(len(b)), b)
+    let _ = xcb_flush(w.conn)
+}
+
+// Icon gives the window its picture, in _NET_WM_ICON's form.
+func (w Window) Icon(pixels []u32) {
+    let mut b []u8
+    for p in pixels {
+        append(mut b, bytes4(p)...)
+    }
+    let _ = xcb_change_property(w.conn, 0, w.id, w.atom("_NET_WM_ICON"), 6, 32, u32(len(pixels)), b)
     let _ = xcb_flush(w.conn)
 }
 

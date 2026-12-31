@@ -39,7 +39,8 @@ struct step {
 // Editor is an open text with its carets.
 struct Editor {
     Doc     text.Doc
-    Sels    []Sel // in order and apart, never none
+    Sels    []Sel  // in order and apart, never none
+    folds   []fold // in order and apart
     done    []step
     undone  []step
     group   i64
@@ -268,13 +269,13 @@ func (e mut Editor) Move(m Motion, extend bool) {
                 if want < 0 {
                     want = e.Column(s.Head)
                 }
-                let line = e.Doc.LineOf(s.Head) + n
-                if line < 0 {
+                let row = e.Row(e.Doc.LineOf(s.Head)) + n
+                if row < 0 {
                     to = 0
-                } else if line >= e.Doc.Lines() {
+                } else if row >= e.Rows() {
                     to = e.Doc.Len()
                 } else {
-                    to = e.At(line, want)
+                    to = e.At(e.LineAt(row), want)
                 }
             }
             Motion.LineStart {
@@ -503,6 +504,7 @@ func (e mut Editor) apply(changes own []change, typed bool) {
     }
     e.Version++
     swap(mut e.Doc, mut e.touched, changes, false)
+    e.refold(changes, false)
     if e.saved > len(e.done) {
         e.saved = -1
     }
@@ -701,6 +703,7 @@ func (e mut Editor) Undo() {
         truncate(mut e.done, last)
         e.Version++
         swap(mut e.Doc, mut e.touched, s.changes, true)
+        e.refold(s.changes, true)
         e.Sels = clone(s.before)
         append(mut e.undone, s)
     }
@@ -720,6 +723,7 @@ func (e mut Editor) Redo() {
         truncate(mut e.undone, last)
         e.Version++
         swap(mut e.Doc, mut e.touched, s.changes, false)
+        e.refold(s.changes, false)
         e.Sels = clone(s.after)
         append(mut e.done, s)
     }

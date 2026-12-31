@@ -47,7 +47,7 @@ struct Command {
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [60]Command{
+let AllCommands = [63]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
@@ -91,6 +91,9 @@ let AllCommands = [60]Command{
     Command{ name: "Next place in the list", keys: "F4", sym: x11.F4, menu: 3 },
     Command{ name: "Show or hide the sidebar", keys: "Ctrl+B", sym: 'b', mods: ctrl, menu: 4 },
     Command{ name: "Show or hide the small picture", keys: "Ctrl+Shift+M", sym: 'M', mods: ctrl | shift, menu: 4 },
+    Command{ name: "Fold or unfold", keys: "F8", sym: x11.F8, menu: 4, line: true },
+    Command{ name: "Fold all", keys: "Shift+F8", sym: x11.F8, mods: shift, menu: 4 },
+    Command{ name: "Unfold all", keys: "Ctrl+F8", sym: x11.F8, mods: ctrl, menu: 4 },
     Command{ name: "Move the tab to the other half", keys: "Ctrl+\\", sym: '\\', mods: ctrl, menu: 4, line: true },
     Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl, menu: 4 },
     Command{ name: "Bigger text", keys: "Ctrl++", sym: '+', mods: ctrl, menu: 4, line: true },
@@ -324,15 +327,25 @@ func (v View) place(x i64, y i64) i64 {
 
 // spot is the line and column at a pixel, there or not.
 func (v View) spot(x i64, y i64) (i64, i64) {
-    let line = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
+    let row = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
+    let mut line = row
+    if row >= 0 {
+        line = v.pages[v.at].ed.LineAt(row)
+    }
     let col = i64(max(math.Floor((f64(x) - v.left() + v.pages[v.at].over) / v.cell + 0.5), 0.0))
     return line, col
 }
 
+// down is how far down in the text a line shows.
+func (v View) down(line i64) f64 {
+    return f64(v.pages[v.at].ed.Row(line)) * v.lineH
+}
+
 // show scrolls until the last caret is in the window.
 func (v mut View) show() {
+    v.pages[v.at].ed.Reveal()
     let h = v.room()
-    let y = f64(v.pages[v.at].ed.Doc.LineOf(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)) * v.lineH
+    let y = v.down(v.pages[v.at].ed.Doc.LineOf(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head))
     let room = min(v.lineH * 2.0, h / 4.0)
     v.pages[v.at].goal = min(v.pages[v.at].goal, max(y - room, 0.0))
     v.pages[v.at].goal = max(v.pages[v.at].goal, y + ui.Pad * 2.0 + v.lineH + room - h)
@@ -348,10 +361,11 @@ func (v mut View) show() {
 
 // slide scrolls sideways by d steps, as far as the longest line in the window.
 func (v mut View) slide(d i64) {
-    let first = min(max(i64((v.pages[v.at].top - ui.Pad) / v.lineH), 0), v.pages[v.at].ed.Doc.Lines() - 1)
-    let last = min(first + i64(v.room() / v.lineH) + 2, v.pages[v.at].ed.Doc.Lines())
+    let first = min(max(i64((v.pages[v.at].top - ui.Pad) / v.lineH), 0), v.pages[v.at].ed.Rows() - 1)
+    let last = min(first + i64(v.room() / v.lineH) + 2, v.pages[v.at].ed.Rows())
     let mut cols = 0
-    for i in first..last {
+    for row in first..last {
+        let i = v.pages[v.at].ed.LineAt(row)
         let from = v.pages[v.at].ed.Doc.Start(i)
         let to = v.pages[v.at].ed.Doc.End(i)
         if to - from > 65536 {
@@ -365,7 +379,7 @@ func (v mut View) slide(d i64) {
 }
 
 func (v View) end() f64 {
-    return max(f64(v.pages[v.at].ed.Doc.Lines()) * v.lineH + 2.0 * ui.Pad - v.room(), 0.0)
+    return max(f64(v.pages[v.at].ed.Rows()) * v.lineH + 2.0 * ui.Pad - v.room(), 0.0)
 }
 
 // move brings top closer to goal after dt seconds, and reports whether it
@@ -650,16 +664,20 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
     let digits = len(str(lines))
     let edge = v.left()
     let left = edge - v.pages[v.at].over
-    let first = max(i64((v.pages[v.at].top - ui.Pad) / v.lineH), 0)
-    let last = min(first + i64(h / v.lineH) + 2, lines)
+    let top = max(i64((v.pages[v.at].top - ui.Pad) / v.lineH), 0)
+    let mut shown []i64 // the lines in the window
+    for row in top..min(top + i64(h / v.lineH) + 2, v.pages[v.at].ed.Rows()) {
+        append(mut shown, v.pages[v.at].ed.LineAt(row))
+    }
+    let first = shown[0]
+    let last = shown[len(shown) - 1] + 1
     let mut known = last // the syntax up to here
     if v.map {
         known = max(last, min(v.mapTop(h) + i64(h / SmallLine) + 1, lines))
     }
     let whole = v.pages[v.at].lang == 0 || v.look(known)
-    let starts = v.pages[v.at].ed.Doc.Starts(first, last)
-    let from = starts[0]
-    let to = starts[last - first]
+    let from = v.pages[v.at].ed.Doc.Start(first)
+    let to = v.pages[v.at].ed.Doc.End(last - 1)
     let sels = clone(v.pages[v.at].ed.Sels)
     let area = ui.Rect{ X: x0, Y: v.y0(), W: w - x0, H: h }
     u.Area("text", v.pages[v.at].half, area)
@@ -670,7 +688,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
             continue
         }
         let line = v.pages[v.at].ed.Doc.LineOf(s.Head)
-        u.Box(x0, math.Floor(f64(line) * v.lineH + shift), w - x0, v.lineH, u.Look.Now)
+        u.Box(x0, math.Floor(v.down(line) + shift), w - x0, v.lineH, u.Look.Now)
     }
     u.Unclip()
     u.Clip(ui.Rect{ X: edge - ui.Pad / 2.0, Y: area.Y, W: textEnd - edge + ui.Pad / 2.0, H: h })
@@ -678,7 +696,10 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
         if s.Anchor == s.Head || s.To() < from || s.From() > to {
             continue
         }
-        for line in max(v.pages[v.at].ed.Doc.LineOf(s.From()), first)..min(v.pages[v.at].ed.Doc.LineOf(s.To()) + 1, last) {
+        for line in shown {
+            if s.To() < v.pages[v.at].ed.Doc.Start(line) || s.From() > v.pages[v.at].ed.Doc.End(line) {
+                continue
+            }
             let start = v.pages[v.at].ed.Doc.Start(line)
             let end = v.pages[v.at].ed.Doc.End(line)
             let a = v.pages[v.at].ed.Column(max(s.From(), start))
@@ -686,31 +707,42 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
             if s.To() > end {
                 b++ // the line's end is selected too
             }
-            u.Box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, u.Look.Mark)
+            u.Box(left + f64(a) * v.cell, math.Floor(v.down(line) + shift), f64(b - a) * v.cell, v.lineH, u.Look.Mark)
         }
     }
     if v.prompt == Find || v.prompt == Replace || v.prompt == With {
         for m in v.pages[v.at].ed.Places(v.seek, first, last) {
             let line = v.pages[v.at].ed.Doc.LineOf(m[0])
+            if v.pages[v.at].ed.Hidden(line) {
+                continue
+            }
             let a = v.pages[v.at].ed.Column(m[0])
             let b = v.pages[v.at].ed.Column(min(m[1], v.pages[v.at].ed.Doc.End(line)))
-            let r = ui.Rect{ X: left + f64(a) * v.cell, Y: math.Floor(f64(line) * v.lineH + shift), W: f64(b - a) * v.cell, H: v.lineH }
+            let r = ui.Rect{ X: left + f64(a) * v.cell, Y: math.Floor(v.down(line) + shift), W: f64(b - a) * v.cell, H: v.lineH }
             u.Fill(r, u.Look.Match)
         }
     }
     if len(sels) == 1 {
         let one, two = v.brackets()
         for at in [2]i64{one, two} {
-            if at >= from && at < to {
+            if at >= from && at < to && !v.pages[v.at].ed.Hidden(v.pages[v.at].ed.Doc.LineOf(at)) {
                 let x = left + f64(v.pages[v.at].ed.Column(at)) * v.cell
-                u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(at)) * v.lineH + shift) + v.lineH - 2.0, v.cell, 2.0, u.Look.Caret)
+                u.Box(math.Floor(x), math.Floor(v.down(v.pages[v.at].ed.Doc.LineOf(at)) + shift) + v.lineH - 2.0, v.cell, 2.0, u.Look.Caret)
             }
         }
     }
     let most = i64((w + v.pages[v.at].over) / v.cell) * 4 + 16 // a character is at most 4 bytes
-    for i in first..last {
-        let y = f64(i) * v.lineH + shift
-        let mut line = v.pages[v.at].ed.Doc.Get(starts[i - first], min(starts[i - first + 1], starts[i - first] + most))
+    for i in shown {
+        let y = v.down(i) + shift
+        let start = v.pages[v.at].ed.Doc.Start(i)
+        let end = v.pages[v.at].ed.Doc.End(i)
+        let mut line = v.pages[v.at].ed.Doc.Get(start, min(end, start + most))
+        if v.pages[v.at].ed.Folded(i) {
+            let r = ui.Rect{ X: left + f64(v.pages[v.at].ed.Column(end) + 1) * v.cell, Y: y + 2.0, W: 3.0 * v.cell, H: v.lineH - 4.0 }
+            u.Fill(r, u.Look.Mark)
+            u.Text([]u8("..."), r.X, y, r.X + r.W, u.Look.Ink)
+            u.Area("folded", i, r)
+        }
         line = bytes.TrimRight(line, "\r\n")
         if v.pages[v.at].lang > 0 {
             v.colored(line, i, left, y, w, mut u)
@@ -721,20 +753,23 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
     for s in sels {
         if focus && s.Head >= from && s.Head <= to {
             let x = left + f64(v.pages[v.at].ed.Column(s.Head)) * v.cell
-            u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, u.Look.Caret)
+            u.Box(math.Floor(x), math.Floor(v.down(v.pages[v.at].ed.Doc.LineOf(s.Head)) + shift), 2.0, v.lineH, u.Look.Caret)
         }
     }
     v.underline(left, first, last, shift, mut u)
     u.Unclip()
     u.Clip(area)
-    for i in first..last {
+    for i in shown {
         let num = str(i + 1)
-        u.Text([]u8(num), x0 + ui.Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, v.inkOf(i, u.Look))
+        u.Text([]u8(num), x0 + ui.Pad + f64(digits - len(num)) * v.cell, v.down(i) + shift, w, v.inkOf(i, u.Look))
     }
     if v.map {
         v.small(ui.Rect{ X: textEnd, Y: area.Y, W: w - textEnd, H: h }, mut u)
     }
     u.Scrollbar(area, v.end() + h, v.pages[v.at].top)
+    if v.end() > 0.0 {
+        u.Area("bar", v.pages[v.at].half, ui.Rect{ X: area.X + area.W - 12.0, Y: area.Y, W: 12.0, H: h })
+    }
     u.Unclip()
     if v.prompt == "" && focus {
         v.offer(left, shift, mut u)
@@ -769,7 +804,7 @@ func (v mut View) small(r ui.Rect, u mut ui.Ui) {
     u.Clip(r)
     let first = v.mapTop(r.H)
     let last = min(first + i64(r.H / SmallLine) + 1, v.pages[v.at].ed.Doc.Lines())
-    u.Box(r.X, r.Y + (v.pages[v.at].top / v.lineH - f64(first)) * SmallLine, r.W, v.room() / v.lineH * SmallLine, u.Look.Now)
+    u.Box(r.X, r.Y + f64(v.pages[v.at].ed.LineAt(i64(v.pages[v.at].top / v.lineH)) - first) * SmallLine, r.W, v.room() / v.lineH * SmallLine, u.Look.Now)
     let starts = v.pages[v.at].ed.Doc.Starts(first, last)
     let cols = i64(r.W)
     for i in 0..last - first {
@@ -848,7 +883,7 @@ func (v mut View) underline(left f64, first i64, last i64, shift f64, u mut ui.U
     // shortcut: until honk's next answer the marks stay where they were, not
     // moving with what is typed above them
     for m in clone(v.pages[v.at].marks) {
-        if m.Line < first || m.Line >= last {
+        if m.Line < first || m.Line >= last || v.pages[v.at].ed.Hidden(m.Line) {
             continue
         }
         let b = v.pages[v.at].ed.Doc.Line(m.Line, 65536)
@@ -860,7 +895,7 @@ func (v mut View) underline(left f64, first i64, last i64, shift f64, u mut ui.U
                 to = edit.Width(b[:wordEnd(b, m.Col)]) // honk marks where a word starts
             }
         }
-        u.Box(left + f64(from) * v.cell, math.Floor(f64(m.Line + 1) * v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m, u.Look))
+        u.Box(left + f64(from) * v.cell, math.Floor(v.down(m.Line) + v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m, u.Look))
     }
 }
 
@@ -997,9 +1032,10 @@ func (v View) told(u mut ui.Ui) {
 
 // under is the byte of the text at a pixel, when a word is there.
 func (v View) under(x i64, y i64) (i64, bool) {
-    let line = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
+    let row = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
+    let line = v.pages[v.at].ed.LineAt(max(row, 0))
     let col = (f64(x) - v.left() + v.pages[v.at].over) / v.cell
-    if line < 0 || line >= v.pages[v.at].ed.Doc.Lines() || col < 0.0 {
+    if row < 0 || line >= v.pages[v.at].ed.Doc.Lines() || col < 0.0 {
         return 0, false
     }
     let at = v.pages[v.at].ed.At(line, i64(col))
@@ -1264,7 +1300,7 @@ func (v View) offer(left f64, shift f64, u mut ui.Ui) {
     let w = f64(names + cols + 4) * v.cell
     let tall = f64(len(items)) * v.lineH
     let x = max(min(left + f64(v.pages[v.at].ed.Column(v.start) - 1) * v.cell, v.w - w - 4.0), 0.0)
-    let line = math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(v.start)) * v.lineH + shift)
+    let line = math.Floor(v.down(v.pages[v.at].ed.Doc.LineOf(v.start)) + shift)
     let mut y = line + v.lineH + 2.0
     if y + tall > v.h {
         y = line - tall - 2.0

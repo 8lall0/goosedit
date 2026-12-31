@@ -1,0 +1,62 @@
+// Package goose is goosedit's icon, drawn here.
+module goose
+
+let Side = 16
+
+let picture = [Side]string{
+    "................",
+    ".........DDD....",
+    "........DWWWD...",
+    "........DWKWOOO.",
+    "........DWWWOO..",
+    "........DWWD....",
+    "........DWWD....",
+    ".D......DWWD....",
+    "DWDDDDDDWWWD....",
+    "DWWWWWWWWWWD....",
+    ".DWWGGGGWWWD....",
+    ".DWWWGGGWWWD....",
+    "..DWWWWWWWD.....",
+    "...DDDDDDD......",
+    "....O...O.......",
+    "....OO..OO......",
+}
+
+// Pixel is the color at x, y, 0xAARRGGBB; 0 where nothing is.
+func Pixel(x i64, y i64) u32 {
+    match picture[y][x] {
+        'D' {
+            return 0xff2b3038
+        }
+        'W' {
+            return 0xfff6f4ee
+        }
+        'G' {
+            return 0xffc9ccd2
+        }
+        'K' {
+            return 0xff101418
+        }
+        'O' {
+            return 0xfff08a24
+        }
+        else {
+            return 0
+        }
+    }
+}
+
+// Icon is the picture 1 to 4 times as large, as a
+// window's icon is given: the width, the height, the colors.
+func Icon() []u32 {
+    let mut out []u32
+    for by in 1..5 {
+        append(mut out, u32(Side * by), u32(Side * by))
+        for y in 0..Side * by {
+            for x in 0..Side * by {
+                append(mut out, Pixel(x / by, y / by))
+            }
+        }
+    }
+    return out
+}

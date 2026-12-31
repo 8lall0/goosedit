@@ -1,0 +1,67 @@
+module edit
+
+import "fmt"
+import "strings"
+import "testing"
+
+// seen is the text as it shows.
+func (e Editor) seen() string {
+    let mut out []string
+    for r in 0..e.Rows() {
+        let line = e.LineAt(r)
+        if e.Row(line) != r || e.Hidden(line) {
+            return fmt.Sprintf("row %v is line %v, row %v", r, line, e.Row(line))
+        }
+        let s, _ = string(e.Doc.Line(line, 100))
+        let mut more = ""
+        if e.Folded(line) {
+            more = "+"
+        }
+        append(mut out, strings.TrimSpace(s) + more)
+    }
+    return strings.Join(out, " ")
+}
+
+func now(t mut testing.T, e Editor, what string, want string) {
+    if e.seen() != want {
+        t.Errorf("%v: %q, not %q", what, e.seen(), want)
+    }
+}
+
+func TestFolds(t mut testing.T) {
+    let mut e = open("a {\n  b {\n    c\n\n    d\n  }\n}\nx\ny {\n  z\n}")
+    e.Select(12, 12) // c
+    let _ = e.Fold()
+    now(mut t, e, "the block around", "a { b {+ } } x y { z }")
+    e.Move(Motion.Lines(1), false)
+    now(mut t, e, "down", "a { b {+ } } x y { z }")
+    if e.Doc.LineOf(e.Sels[0].Head) != 5 {
+        t.Errorf("down goes to line %v", e.Doc.LineOf(e.Sels[0].Head))
+    }
+    e.Select(0, 0)
+    e.Insert([]u8("new\n"))
+    now(mut t, e, "a line before", "new a { b {+ } } x y { z }")
+    e.Undo()
+    now(mut t, e, "undone", "a { b {+ } } x y { z }")
+    let _ = e.Fold()
+    now(mut t, e, "the outer", "a {+ } x y { z }")
+    let _ = e.FoldAll()
+    now(mut t, e, "all", "a {+ } x y {+ }")
+    let len0 = e.Doc.Len()
+    e.Select(len0, len0)
+    e.Insert([]u8("!"))
+    now(mut t, e, "after", "a {+ } x y {+ }!")
+    e.Select(14, 14)
+    e.Reveal()
+    now(mut t, e, "a caret inside", "a { b { c  d } } x y {+ }!")
+    let _ = e.FoldAll()
+    e.Select(2, 40)
+    e.Insert([]u8("?"))
+    if strings.Contains(e.seen(), "row") || strings.Contains(e.seen(), "a ?+") {
+        t.Errorf("changed inside: %q", e.seen())
+    }
+    e.Undo()
+    e.UnfoldAll()
+    e.Undo()
+    now(mut t, e, "none", "a { b { c  d } } x y { z }")
+}

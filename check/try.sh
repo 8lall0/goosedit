@@ -110,6 +110,13 @@ keys ctrl+a type:'in up in' Escape alt+F3 type:Y ctrl+s wait:0.3
 is "all the same" "$P/a.txt" "Y up Y"
 ends ctrl+q
 
+python3 -c 'for i in range(400): print("f%d {\n    x\n}" % i)' > "$P/long.txt"; start "$P/long.txt"
+keys click:1040,166 up wait:0.4 type:P ctrl+s wait:0.3
+[ "$(grep -n P "$P/long.txt" | cut -d: -f1)" = 49 ] && echo "ok   a click on the small picture goes there" || { echo "FAIL the small picture: $(grep -n P "$P/long.txt")"; fail=1; }
+keys ctrl+z ctrl+Home F8 Down type:D shift+F8 Down type:E ctrl+F8 Down type:F ctrl+s wait:0.3
+is "folded lines are stepped over" <(head -5 "$P/long.txt") $'f0 {\n    x\nD}\nfE1 {\n  F  x'
+ends ctrl+q
+
 printf 'l' > "$P/l.txt"; printf 'm' > "$P/m.txt"; printf 'r' > "$P/r.txt"; start "$P" "$P/l.txt" "$P/m.txt" "$P/r.txt"
 keys ctrl+backslash wait:0.3
 ends ctrl+q

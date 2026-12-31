@@ -545,10 +545,15 @@ func (u mut Ui) EndList(l List) {
     u.Unclip()
 }
 
+// Thumb is how long the handle of a scrollbar h high is, for a text of all.
+func Thumb(h f64, all f64) f64 {
+    return min(max(h * h / all, 32.0), h)
+}
+
 // Scrollbar shows which part of something all pixels high is seen in r.
 func (u mut Ui) Scrollbar(r Rect, all f64, at f64) {
     if all > r.H {
-        let size = min(max(r.H * r.H / all, 32.0), r.H)
+        let size = Thumb(r.H, all)
         u.Box(r.X + r.W - 9.0, r.Y + (r.H - size) * at / (all - r.H), 7.0, size, u.Look.Bar)
     }
 }
