@@ -29,12 +29,30 @@ struct Item {
     Detail string `json:"detail"`
 }
 
+// Piece is a part of a line of a file, in UTF-16 units.
+struct Piece {
+    File string
+    Line i64
+    Col  i64
+    End  i64
+}
+
+// Edit is Text to write in a place.
+struct Edit {
+    At   Piece
+    Text string
+}
+
 // Report is what honk says.
 enum Report {
     Wrong(string, []Problem) // all that is wrong with a file now
     Place(string, i64, i64)  // the answer to Where: a file, a line, a column
     Nowhere                  // no answer to it
     Items([]Item)            // the answer to Complete
+    Uses([]Piece)            // the answer to Uses
+    Hover(string)            // the answer to Hover
+    Renames([]Edit)          // the answer to Rename: what to write where
+    Refused(string)          // a request's answer is no, and why
     Ended                    // honk ended
 }
 
@@ -46,11 +64,17 @@ enum Change {
     Closed
     Where(i64, i64)    // where what is at a line and column is defined?
     Complete(i64, i64) // what could be written at a line and column?
+    Uses(i64, i64)     // where is it used?
+    Hover(i64, i64)    // what is it?
+    Rename(i64, i64, string)
 }
 
 // the numbers of the requests
 let whereId = 2
 let completeId = 3
+let usesId = 4
+let hoverId = 5
+let renameId = 6
 
 struct note {
     file   string
@@ -90,7 +114,29 @@ struct location {
     Range span   `json:"range"`
 }
 
+struct markup {
+    Value string `json:"value"`
+}
+
+struct contents {
+    Contents markup `json:"contents"`
+}
+
+struct edit {
+    Range   span   `json:"range"`
+    NewText string `json:"newText"`
+}
+
+struct changes {
+    Changes map[string][]edit `json:"changes"`
+}
+
+struct failure {
+    Message string `json:"message"`
+}
+
 struct message {
+    Error  failure         `json:"error"`
     Id     i64             `json:"id"`
     Result json.RawMessage `json:"result"`
     Method string          `json:"method"`
@@ -160,8 +206,8 @@ func call(method string, params string) string {
     return fmt.Sprintf("Content-Length: %v\r\n\r\n%v", len(body), body)
 }
 
-func ask(id i64, method string, at string, line i64, col i64) string {
-    let body = fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"method":"%v","params":%v},"position":{"line":%v,"character":%v}}}`, id, method, at, line, col)
+func ask(id i64, method string, at string, line i64, col i64, more string) string {
+    let body = fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"method":"%v","params":%v},"position":{"line":%v,"character":%v}%v}}`, id, method, at, line, col, more)
     return fmt.Sprintf("Content-Length: %v\r\n\r\n%v", len(body), body)
 }
 
@@ -186,10 +232,19 @@ func say(n note) string {
             return call("textDocument/didSave", at + "}}")
         }
         Change.Where(line, col) {
-            return ask(whereId, "textDocument/definition", at, line, col)
+            return ask(whereId, "textDocument/definition", at, line, col, "")
         }
         Change.Complete(line, col) {
-            return ask(completeId, "textDocument/completion", at, line, col)
+            return ask(completeId, "textDocument/completion", at, line, col, "")
+        }
+        Change.Uses(line, col) {
+            return ask(usesId, "textDocument/references", at, line, col, "")
+        }
+        Change.Hover(line, col) {
+            return ask(hoverId, "textDocument/hover", at, line, col, "")
+        }
+        Change.Rename(line, col, name) {
+            return ask(renameId, "textDocument/rename", at, line, col, `,"newName":` + quoted(name))
         }
         Change.Closed {
             return call("textDocument/didClose", at + "}}")
@@ -239,13 +294,55 @@ func listen(c own exec.Cmd, out own os.File, reports chan Report, wake own func(
             }
             send(reports, Report.Items(items))
         } else {
-            continue
+            let r, known = answer(m)
+            if !known {
+                continue
+            }
+            send(reports, r)
         }
         wake()
     }
     let _ = cmd.Wait()
     send(reports, Report.Ended)
     wake()
+}
+
+func placeOf(uri string, r span) Piece {
+    return Piece{ File: pathOf(uri), Line: r.Start.Line, Col: r.Start.Character, End: r.End.Character }
+}
+
+// answer reads the answer to Uses, Hover and Rename.
+func answer(m message) (Report, bool) {
+    if m.Method != "" || m.Id < usesId || m.Id > renameId {
+        return Report.Nowhere, false
+    }
+    if m.Error.Message != "" {
+        return Report.Refused(clone(m.Error.Message)), true
+    }
+    if m.Id == usesId {
+        let mut at []location
+        let mut out []Piece
+        let _ = json.Unmarshal(clone(m.Result), mut at)
+        for l in at {
+            append(mut out, placeOf(l.Uri, l.Range))
+        }
+        return Report.Uses(out), true
+    }
+    if m.Id == hoverId {
+        let mut c = contents{}
+        let _ = json.Unmarshal(clone(m.Result), mut c)
+        let s = strings.TrimSuffix(strings.TrimPrefix(c.Contents.Value, "```honk\n"), "\n```")
+        return Report.Hover(s), true
+    }
+    let mut c = changes{}
+    let mut out []Edit
+    let _ = json.Unmarshal(clone(m.Result), mut c)
+    for uri, es in c.Changes {
+        for e in es {
+            append(mut out, Edit{ At: placeOf(uri, e.Range), Text: clone(e.NewText) })
+        }
+    }
+    return Report.Renames(out), true
 }
 
 func report(p params) Report {

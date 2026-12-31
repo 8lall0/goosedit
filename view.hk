@@ -28,6 +28,7 @@ let FindAll = "Find in the folder: "
 let NewFile = "New file: "
 let NewDir = "New folder: "
 let Rename = "Rename to: "
+let RenameAll = "Rename everywhere to: "
 let ToLine = "Go to line: "
 let Replace = "Replace all: "
 let With = "With: "
@@ -82,6 +83,13 @@ struct Panel {
     follow bool   // it stays at the end
 }
 
+// Tip is what is told about the word under the mouse.
+struct Tip {
+    x     f64
+    y     f64
+    lines []string // none when there is no tip
+}
+
 // Menu is what the right button offers for a line of the sidebar.
 struct Menu {
     open bool
@@ -108,6 +116,7 @@ struct View {
     field   ui.Field // the answer
     panel   Panel
     menu    Menu
+    tip     Tip
     lost    bool            // what is looked for is nowhere
     files   []tree.File     // what Ctrl+P chooses from
     found   []string        // those that answer the query
@@ -385,6 +394,8 @@ func (v mut View) build(u mut ui.Ui) bool {
     }
     if v.menu.open {
         v.choices(mut u)
+    } else if len(v.tip.lines) > 0 {
+        v.told(mut u)
     }
     return whole
 }
@@ -555,6 +566,56 @@ func (v View) tabStart() f64 {
         end += v.tabWidth(p)
     }
     return v.x0() - max(end - v.w, 0.0)
+}
+
+// told draws the tip, over the mouse or under it.
+func (v View) told(u mut ui.Ui) {
+    let n = min(len(v.tip.lines), 12)
+    let mut cols = 0
+    for l in v.tip.lines {
+        cols = max(cols, edit.Width([]u8(l)))
+    }
+    let w = min(f64(cols + 2) * v.cell, v.w - 8.0)
+    let h = f64(n) * v.lineH + 8.0
+    let mut y = v.tip.y - v.lineH - h
+    if y < 0.0 {
+        y = v.tip.y + v.lineH
+    }
+    let r = ui.Rect{ X: max(min(v.tip.x, v.w - w - 4.0), 4.0), Y: y, W: w, H: h }
+    u.Fill(r.Inset(-1.0), ui.Faint)
+    u.Fill(r, ui.Side)
+    for i in 0..n {
+        u.Text([]u8(v.tip.lines[i]), r.X + v.cell, r.Y + 4.0 + f64(i) * v.lineH, r.X + r.W, ui.Ink)
+    }
+}
+
+// under is the byte of the text at a pixel, when a word is there.
+func (v View) under(x i64, y i64) (i64, bool) {
+    let line = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
+    let col = (f64(x) - v.left() + v.pages[v.at].over) / v.cell
+    if line < 0 || line >= v.pages[v.at].ed.Doc.Lines() || col < 0.0 {
+        return 0, false
+    }
+    let at = v.pages[v.at].ed.At(line, i64(col))
+    let b = v.pages[v.at].ed.Doc.Get(at, min(at + 1, v.pages[v.at].ed.Doc.Len()))
+    return at, len(b) == 1 && wordByte(b[0])
+}
+
+// name is the word at a byte, and where it starts.
+func (v View) name(at i64) (string, i64) {
+    let line = v.pages[v.at].ed.Doc.LineOf(at)
+    let start = v.pages[v.at].ed.Doc.Start(line)
+    let b = v.pages[v.at].ed.Doc.Line(line, 65536)
+    let mut from = min(at - start, len(b))
+    let mut to = from
+    for from > 0 && wordByte(b[from - 1]) {
+        from--
+    }
+    for to < len(b) && wordByte(b[to]) {
+        to++
+    }
+    let s, _ = string(b[from:to])
+    return s, start + from
 }
 
 // choices draws the menu: "menu".

@@ -89,7 +89,14 @@ struct App {
     px       i64
     py       i64
     watcher  watch.Watcher
-    target   string    // the file or folder the bar's answer is for
+    target   string // the file or folder the bar's answer is for
+    old      string // the name to rename
+    mx       i64    // the mouse
+    my       i64
+    still    time.Time // since when
+    resting  bool      // the alarm is set that looks whether it rests
+    rings    time.Time // when that is
+    hovers   bool      // honk was asked for a tip, and the mouse is still there
     jobs     []run.Job // the running program, if there is one
     running  string    // what it is
     began    time.Time
@@ -295,6 +302,23 @@ func (a mut App) hear(r problems.Report) {
             a.view.item = 0
             a.view.chosen = false
         }
+        problems.Report.Uses(ps) {
+            a.used(ps)
+        }
+        problems.Report.Hover(s) {
+            if a.hovers && s != "" {
+                for l in strings.Split(s, "\n") {
+                    append(mut a.view.tip.lines, l)
+                }
+            }
+            a.hovers = false
+        }
+        problems.Report.Renames(es) {
+            a.renamed(es)
+        }
+        problems.Report.Refused(why) {
+            a.view.note = "Not renamed: " + why
+        }
         problems.Report.Nowhere {
             a.view.note = "No definition for what is here"
         }
@@ -383,17 +407,170 @@ func (a mut App) accept(i i64) {
     a.view.pages[a.view.at].ed.Insert([]u8(items[i].Label[len(w):]))
 }
 
-// where goes to the definition of what is at the caret, when honk answers.
-func (a mut App) where() {
+// asks sends honk a question about the byte at of the text: how makes it from
+// a line and a column. It is false when honk cannot answer.
+func (a mut App) asks(at i64, how func(i64, i64) problems.Change) bool {
     a.tell()
-    let s = a.spot()
     if len(a.honk) == 0 || a.view.pages[a.view.at].told < 0 {
-        a.view.note = "Definitions are found in Honk files, with honk in PATH"
+        return false
+    }
+    let line = a.view.pages[a.view.at].ed.Doc.LineOf(at)
+    let before = a.view.pages[a.view.at].ed.Doc.Get(a.view.pages[a.view.at].ed.Doc.Start(line), at)
+    a.honk[0].Tell(a.view.pages[a.view.at].file, how(line, unitsIn(before)))
+    return true
+}
+
+let NoHonk = "This works in Honk files, with honk in PATH"
+
+// where goes to the definition of what the caret is at, once honk answers.
+func (a mut App) where() {
+    let s = a.spot()
+    if !a.asks(s.At, func(line i64, col i64) problems.Change { return problems.Change.Where(line, col) }) {
+        a.view.note = NoHonk
+    }
+}
+
+// uses lists where the name at the caret is used.
+func (a mut App) uses() {
+    let s = a.spot()
+    if !a.asks(s.At, func(line i64, col i64) problems.Change { return problems.Change.Uses(line, col) }) {
+        a.view.note = NoHonk
+    }
+}
+
+// used shows the answer to uses.
+func (a mut App) used(at []problems.Piece) {
+    if len(at) == 0 {
+        a.view.note = "No name is here"
         return
     }
-    let line = a.view.pages[a.view.at].ed.Doc.LineOf(s.At)
-    let before = a.view.pages[a.view.at].ed.Doc.Get(a.view.pages[a.view.at].ed.Doc.Start(line), s.At)
-    a.honk[0].Tell(s.File, problems.Change.Where(line, unitsIn(before)))
+    a.stop()
+    a.finding++
+    a.view.panel = Panel{ open: true, title: fmt.Sprintf("%v uses   (F4 the next, Escape closes)", len(at)), pick: -1 }
+    let mut dir = ""
+    if len(a.view.tree.Entries) > 0 {
+        dir = a.view.tree.Entries[0].Path + "/"
+    }
+    let mut last = ""
+    let mut doc = text.New([]u8{})
+    for p in at {
+        if p.File != last {
+            last = clone(p.File)
+            doc = a.textOf(last)
+        }
+        let line = doc.Line(p.Line, 65536)
+        append(mut a.view.panel.rows, Row{ place: fmt.Sprintf("%v:%v", strings.TrimPrefix(p.File, dir), p.Line + 1), text: clone(bytes.TrimSpace(line)), file: clone(p.File), line: p.Line, at: byteAt(line, p.Col) })
+    }
+}
+
+// textOf is the text of file as it is here, or on the disk.
+func (a App) textOf(file string) text.Doc {
+    for p in a.view.pages {
+        if p.file == file {
+            return text.New(p.ed.Doc.Get(0, p.ed.Doc.Len()))
+        }
+    }
+    let doc, _ = read(file)
+    return doc
+}
+
+// renamed writes a new name wherever honk says; all of it or nothing.
+func (a mut App) renamed(edits []problems.Edit) {
+    let mut names []string
+    let mut texts [][]u8
+    for e in edits {
+        if !slices.Contains(names, e.At.File) {
+            append(mut names, clone(e.At.File))
+        }
+    }
+    for f in names {
+        // (from the last to the first, for the places to stay right)
+        let mut mine []problems.Edit
+        for e in edits {
+            if e.At.File == f {
+                append(mut mine, clone(e))
+            }
+        }
+        slices.SortFunc(mut mine, func(x problems.Edit, y problems.Edit) i64 {
+            if x.At.Line != y.At.Line {
+                return y.At.Line - x.At.Line
+            }
+            return y.At.Col - x.At.Col
+        })
+        let doc = a.textOf(f)
+        let mut b = doc.Get(0, doc.Len())
+        for e in mine {
+            let line = doc.Line(e.At.Line, 65536)
+            let from = doc.Start(e.At.Line) + byteAt(line, e.At.Col)
+            let to = doc.Start(e.At.Line) + byteAt(line, e.At.End)
+            if !bytes.Equal(doc.Get(from, to), []u8(a.old)) {
+                a.view.note = "Not renamed: the text changed meanwhile"
+                return
+            }
+            slices.Replace(mut b, from, to, []u8(e.Text))
+        }
+        append(mut texts, b)
+    }
+    let here = clone(a.view.pages[a.view.at].file)
+    for i, f in names {
+        a.open(f)
+        if a.view.pages[a.view.at].file == f {
+            a.view.pages[a.view.at].ed.Rewrite(texts[i])
+        }
+    }
+    a.open(here)
+    a.view.note = fmt.Sprintf("Renamed in %v places, %v files: not saved yet", len(edits), len(names))
+}
+
+let restTime = 400 * time.Millisecond
+
+// moved notes where the mouse is, to tell about the word there once it rests.
+func (a mut App) moved(x i64, y i64) {
+    if len(a.view.tip.lines) > 0 && math.Abs(f64(x) - a.view.tip.x) + math.Abs(f64(y) - a.view.tip.y) > 16.0 {
+        truncate(mut a.view.tip.lines, 0)
+    }
+    a.mx = x
+    a.my = y
+    a.still = time.Now()
+    if !a.resting {
+        a.resting = true
+        a.alarmIn(restTime)
+    }
+}
+
+func (a mut App) alarmIn(d time.Duration) {
+    a.rings = time.Now().Add(d)
+    let conn, id = a.u.Win.Handles()
+    thread.Spawn(later(d, func() { x11.Wake(conn, u32(id)) }))
+}
+
+// rest looks whether the mouse rests on a word, and asks honk what it is.
+func (a mut App) rest() {
+    let now = time.Now()
+    if !a.resting || now.Sub(a.rings) < 0 * time.Second {
+        return
+    }
+    let left = restTime - now.Sub(a.still)
+    if left > 5 * time.Millisecond {
+        a.alarmIn(left)
+        return
+    }
+    a.resting = false
+    if a.view.prompt != "" || a.view.menu.open || a.dragging || a.u.At(f64(a.mx), f64(a.my)).Id != "text" {
+        return
+    }
+    let at, word = a.view.under(a.mx, a.my)
+    if !word {
+        return
+    }
+    let mut lines []string
+    let line = a.view.pages[a.view.at].ed.Doc.LineOf(at)
+    let i = a.view.marked(line)
+    if i >= 0 {
+        lines = strings.Split(a.view.pages[a.view.at].marks[i].Message, "\n")
+    }
+    a.view.tip = Tip{ x: f64(a.mx), y: f64(a.my), lines: lines }
+    a.hovers = a.asks(at, func(l i64, c i64) problems.Change { return problems.Change.Hover(l, c) })
 }
 
 // back returns to where the last definition was asked for.
@@ -717,7 +894,20 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         truncate(mut a.view.items, 0)
     }
     if sym == x11.F12 {
-        a.where()
+        if extend {
+            a.uses()
+        } else {
+            a.where()
+        }
+        return
+    }
+    if sym == x11.F2 {
+        a.old, _ = a.view.name(a.spot().At)
+        if a.old == "" {
+            a.view.note = "No name is here"
+            return
+        }
+        a.bar(RenameAll, clone(a.old))
         return
     }
     if sym == x11.Left && mods & x11.Alt != 0 {
@@ -752,9 +942,11 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             a.view.pages[a.view.at].ed.Single()
         }
         x11.F5 {
-            a.stop()
             if extend {
-                a.view.panel.title = "Stopped   (Escape closes)"
+                if len(a.jobs) > 0 {
+                    a.stop()
+                    a.view.panel.title = "Stopped   (Escape closes)"
+                }
             } else {
                 a.run(false)
             }
@@ -954,6 +1146,10 @@ func (a mut App) answered(back bool) {
     } else if prompt == FindAll {
         a.query = answer
         a.everywhere(answer)
+    } else if prompt == RenameAll {
+        if answer != a.old && !a.asks(a.spot().At, func(line i64, col i64) problems.Change { return problems.Change.Rename(line, col, clone(answer)) }) {
+            a.view.note = NoHonk
+        }
     } else if prompt == NewFile || prompt == NewDir || prompt == Rename {
         a.made(prompt, answer)
     } else if prompt == Replace {
@@ -1139,7 +1335,7 @@ func (a App) hasMain() bool {
 
 func (a mut App) stop() {
     for j in a.jobs {
-        j.Stop()
+        j.Drop()
     }
     truncate(mut a.jobs, 0)
 }
@@ -1396,6 +1592,10 @@ func (a mut App) press(x i64, y i64, mods i64) {
 
 // take does what an event asks.
 func (a mut App) take(e x11.Event) {
+    if e is x11.Event.Key(_, _, _) || e is x11.Event.Press(_, _, _) || e is x11.Event.Menu(_, _) || e is x11.Event.Scroll(_, _, _) || e is x11.Event.Slide(_) {
+        a.hovers = false
+        truncate(mut a.view.tip.lines, 0)
+    }
     match e {
         x11.Event.Close {
             a.close()
@@ -1453,8 +1653,10 @@ func (a mut App) take(e x11.Event) {
                 a.view.menu = Menu{ open: true, x: f64(x), y: f64(y), path: e.Path, dir: e.Dir, top: hit.Row <= 0 }
             }
         }
-        x11.Event.Drag(x, y) {
-            if a.dragging {
+        x11.Event.Move(x, y) {
+            if !a.dragging {
+                a.moved(x, y)
+            } else {
                 a.view.pages[a.view.at].ed.Click(a.view.place(x, y), true, false)
                 a.view.show()
             }
@@ -1540,10 +1742,12 @@ func main() error {
             last = time.Now()
         }
         for !(e is x11.Event.None) {
-            dirty = true
+            // (a mouse that only passes by needs no new picture)
+            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || len(a.view.tip.lines) > 0
             a.take(e)
             e = a.u.Win.Poll()
         }
+        a.rest() // looks at the last picture
         let ?berr = a.u.Begin()
         a.view.w = a.u.W
         a.view.h = a.u.H

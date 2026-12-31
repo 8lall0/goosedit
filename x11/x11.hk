@@ -56,7 +56,7 @@ enum Event {
     Slide(i64)            // wheel steps sideways, right is positive
     Press(i64, i64, i64)  // the left button went down at x, y, with the modifiers held
     Menu(i64, i64)        // the right button, at x, y
-    Drag(i64, i64)
+    Move(i64, i64)        // the mouse, with the button down or not
     Release
     Paste([]u8) // the clipboard's text, after AskPaste
 }
@@ -80,6 +80,7 @@ let Down = 0xff54
 let PageUp = 0xff55
 let PageDown = 0xff56
 let End = 0xff57
+let F2 = 0xffbf
 let F3 = 0xffc0
 let F4 = 0xffc1
 let F5 = 0xffc2
@@ -139,7 +140,7 @@ func Open(title string, w i64, h i64, quiet bool) (Window, error) {
     let _ = memmove(mut screen, it.data, 40)
     let mut win = Window{ conn: conn, id: xcb_generate_id(conn) }
     // keys, buttons, the mouse while a button is down, exposure, size
-    let events = [1]u32{0x1 | 0x4 | 0x8 | 0x100 | 0x8000 | 0x20000}
+    let events = [1]u32{0x1 | 0x4 | 0x8 | 0x40 | 0x8000 | 0x20000}
     let _ = xcb_create_window(conn, 0, win.id, u32(u32at(screen, 0)), 0, 0, u16(w), u16(h), 0, 1, u32(u32at(screen, 32)), 0x800, events)
     win.delete_ = win.atom("WM_DELETE_WINDOW")
     let _ = xcb_change_property(conn, 0, win.id, win.atom("WM_PROTOCOLS"), 4, 32, 1, bytes4(win.delete_))
@@ -239,7 +240,7 @@ func (w mut Window) read(e i64) Event {
             return Event.Other
         }
         6 {
-            return Event.Drag(i16at(b, 24), i16at(b, 26))
+            return Event.Move(i16at(b, 24), i16at(b, 26))
         }
         12 {
             return Event.Expose

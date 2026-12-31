@@ -47,6 +47,20 @@ func Start(args []string, dir string, dirs []string, wake own func()) (Job, erro
     return j, error.No
 }
 
+// Drop is Stop, when nobody reads the reports any more.
+func (j Job) Drop() {
+    j.Stop()
+    thread.Spawn(drain(j.Reports)) // for listen not to wait
+}
+
+func drain(c chan Report) {
+    for r in c {
+        if r is Report.Ended(_) {
+            return
+        }
+    }
+}
+
 // Stop ends the program, and what it started.
 func (j Job) Stop() {
     let _ = exec.Command("kill", "-KILL", "--", fmt.Sprintf("-%v", j.pid)).Run()

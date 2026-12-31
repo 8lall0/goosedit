@@ -67,6 +67,9 @@ if [ -n "$GOOSEDIT_HONK" ]; then
   sed -i 's/module lib/module sub/' "$P/sub/lib.hk"
   sleep 1.3; keys F5 wait:3 F4 wait:0.1 type:Z ctrl+s wait:0.3
   is "F5, and F4 goes to where it panicked" "$P/main.hk" $'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xsZ[sub.Two()])\n}'
+  keys ctrl+g type:8 Return End Left Left Left Left Left wait:0.2 F2 wait:0.1 type:Deux Return wait:1 F5 wait:1
+  is "F2 renames in one file" "$P/main.hk" $'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xsZ[sub.Deux()])\n}'
+  is "and in the other" "$P/sub/lib.hk" $'module sub\n\nfunc Deux() i64 {\n    return 2\n}'
   ends ctrl+q
 fi
 grep -v '^$' "$W/log" && fail=1

@@ -2,6 +2,7 @@ module problems
 
 import "os"
 import "path/filepath"
+import "strings"
 import "testing"
 
 func TestHonk(t mut testing.T) {
@@ -48,6 +49,40 @@ func TestHonk(t mut testing.T) {
         else {
             t.Errorf("%v", r)
         }
+    }
+    h.Tell(file, Change.Uses(3, 4))
+    r, _ = recv(h.Reports)
+    match r {
+        Report.Uses(ps) {
+            if len(ps) != 2 || ps[0].File != file || ps[0].Line + ps[1].Line != 9 || ps[0].End != ps[0].Col + 1 {
+                t.Errorf("%v", ps)
+            }
+        }
+        else {
+            t.Errorf("%v", r)
+        }
+    }
+    h.Tell(file, Change.Hover(3, 4))
+    r, _ = recv(h.Reports)
+    if !(r is Report.Hover(what)) || !strings.HasPrefix(what, "func f") {
+        t.Errorf("%v", r)
+    }
+    h.Tell(file, Change.Rename(3, 4, "good"))
+    r, _ = recv(h.Reports)
+    match r {
+        Report.Renames(es) {
+            if len(es) != 2 || es[0].At.File != file || es[0].Text != "good" {
+                t.Errorf("%v", es)
+            }
+        }
+        else {
+            t.Errorf("%v", r)
+        }
+    }
+    h.Tell(file, Change.Rename(3, 4, "1"))
+    r, _ = recv(h.Reports)
+    if !(r is Report.Refused(_)) {
+        t.Errorf("%v", r)
     }
     h.Tell(file, Change.Where(1, 0))
     r, _ = recv(h.Reports)
