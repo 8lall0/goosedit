@@ -58,13 +58,14 @@ struct Command {
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [48]Command{
+let AllCommands = [52]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
     Command{ name: "Save as", keys: "Ctrl+Shift+S", sym: 'S', mods: ctrl | shift, menu: 0 },
     Command{ name: "Save all", keys: "Ctrl+Alt+S", sym: 's', mods: ctrl | alt, menu: 0 },
     Command{ name: "Close the tab", keys: "Ctrl+W", sym: 'w', mods: ctrl, menu: 0, line: true },
+    Command{ name: "Settings", keys: "Ctrl+,", sym: ',', mods: ctrl, menu: 0, line: true },
     Command{ name: "Quit", keys: "Ctrl+Q", sym: 'q', mods: ctrl, menu: 0, line: true },
     Command{ name: "Undo", keys: "Ctrl+Z", sym: 'z', mods: ctrl, menu: 1 },
     Command{ name: "Redo", keys: "Ctrl+Shift+Z", sym: 'Z', mods: ctrl | shift, menu: 1 },
@@ -96,6 +97,9 @@ let AllCommands = [48]Command{
     Command{ name: "Show or hide the small picture", keys: "Ctrl+Shift+M", sym: 'M', mods: ctrl | shift, menu: 4 },
     Command{ name: "Move the tab to the other half", keys: "Ctrl+\\", sym: '\\', mods: ctrl, menu: 4, line: true },
     Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl, menu: 4 },
+    Command{ name: "Bigger text", keys: "Ctrl++", sym: '+', mods: ctrl, menu: 4, line: true },
+    Command{ name: "Smaller text", keys: "Ctrl+-", sym: '-', mods: ctrl, menu: 4 },
+    Command{ name: "Usual size", keys: "Ctrl+0", sym: '0', mods: ctrl, menu: 4 },
     Command{ name: "Go to file", keys: "Ctrl+P", sym: 'p', mods: ctrl, menu: 5 },
     Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl, menu: 5 },
     Command{ name: "Go to a declaration", keys: "Ctrl+R", sym: 'r', mods: ctrl, menu: 5 },
@@ -114,6 +118,8 @@ let Menus = [7]string{"File", "Edit", "Selection", "Find", "View", "Goto", "Tool
 let Letters = "fesnvgt"
 let OnTree = -1 // a menu of the sidebar
 let OnText = -2 // and of the text
+let OnTab = -3  // and of a tab
+let TabItems = [5]string{"Close", "Close the others", "Close those after it", "Copy its path", "Move it to the other half"}
 let TextItems = [7]string{"Cut", "Copy", "Paste", "Select all", "Go to definition", "Uses of the name", "Rename everywhere"}
 let SideWidth = 240.0
 
@@ -177,7 +183,7 @@ struct Tip {
 // Menu is an open menu.
 struct Menu {
     open bool
-    kind i64 // one of Menus, OnTree or OnText
+    kind i64 // one of Menus, OnTree, OnText or OnTab
     pick i64 // the item under the mouse, -1 for none
     x    f64
     y    f64
@@ -629,7 +635,10 @@ func (v View) state() string {
     if kind != "" {
         out += "   " + kind
     }
-    return out
+    if v.pages[v.at].ed.Unit == "\t" {
+        return out + "   tabs"
+    }
+    return out + fmt.Sprintf("   %v spaces", len(v.pages[v.at].ed.Unit))
 }
 
 // half draws the text of v.at in its half of the window; focus is whether the
@@ -1026,6 +1035,10 @@ func (v View) offers() []Command {
             if i < 2 || !v.menu.top {
                 append(mut out, Command{ name: Items[i], line: i == 2 })
             }
+        }
+    } else if v.menu.kind == OnTab {
+        for i, name in TabItems {
+            append(mut out, Command{ name: name, line: i == 3 })
         }
     } else if v.menu.kind == OnText {
         for name in TextItems {

@@ -31,6 +31,7 @@ struct buffer {
 
 // Gpu draws in one window.
 struct Gpu {
+    debug    bool
     gpu      i64
     dev      i64
     queue    i64
@@ -66,7 +67,7 @@ func bits(x f64) i64 {
 
 // Open starts Vulkan for an X11 window. debug turns on Vulkan's own checks.
 func Open(conn i64, window i64, w i64, h i64, debug bool) (Gpu, error) {
-    let mut g = Gpu{ mem: newMem(), frame: newMem() }
+    let mut g = Gpu{ debug: debug, mem: newMem(), frame: newMem() }
     let mut m = newMem()
     let app = m.rec("VkApplicationInfo", "ippipii", 0, 0, m.str("goosedit"), 1, 0, 0, 1 << 22 | 3 << 12)
     let exts = m.rec("", "pp", m.str("VK_KHR_surface"), m.str("VK_KHR_xcb_surface"))
@@ -256,7 +257,11 @@ func (g mut Gpu) Resize(w i64, h i64) error {
     if caps[1] != 0 {
         count = min(count, i64(caps[1]))
     }
-    let info = g.frame.rec("VkSwapchainCreateInfoKHR", "ipipiiiiiiiiipiiiip", 1000001000, 0, 0, g.surface, count, g.format, g.space, g.W, g.H, 1, 0x10, 0, 0, 0, i64(caps[10]), 1, 2, 1, old)
+    let mut turn = 2 // each picture waits for the screen's next one
+    if g.debug {
+        turn = 0 // a trial goes on with the screen off, when there is no next one
+    }
+    let info = g.frame.rec("VkSwapchainCreateInfoKHR", "ipipiiiiiiiiipiiiip", 1000001000, 0, 0, g.surface, count, g.format, g.space, g.W, g.H, 1, 0x10, 0, 0, 0, i64(caps[10]), 1, turn, 1, old)
     let ?e2 = ok("vkCreateSwapchainKHR", vkCreateSwapchainKHR(g.dev, info, 0, mut g.chain))
     if old != 0 {
         vkDestroySwapchainKHR(g.dev, old, 0)

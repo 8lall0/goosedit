@@ -43,10 +43,11 @@ struct Editor {
     done    []step
     undone  []step
     group   i64
-    typing  bool // the last step was typing, and more typing joins it
-    touched i64  // the first place changed since Touched was asked
-    Version i64  // changes with each edit
-    saved   i64  // how many steps were done when it was saved, -1: gone
+    typing  bool   // the last step was typing, and more typing joins it
+    touched i64    // the first place changed since Touched was asked
+    Version i64    // changes with each edit
+    Unit    string // what a step to the right starts a line with
+    saved   i64    // how many steps were done when it was saved, -1: gone
 }
 
 // Touched is the first place changed since it was last asked, the largest i64
@@ -59,7 +60,7 @@ func (e mut Editor) Touched() i64 {
 
 // New edits doc, the caret at its start.
 func New(doc own text.Doc) Editor {
-    return Editor{ Doc: doc, Sels: []Sel{Sel{ want: -1 }} }
+    return Editor{ Doc: doc, Unit: "    ", Sels: []Sel{Sel{ want: -1 }} }
 }
 
 // Changed reports whether there is something to save.
@@ -520,18 +521,6 @@ func (e mut Editor) Insert(b []u8) {
     e.apply(changes, len(b) <= 4 && !bytes.Equal(b, []u8("\n")))
 }
 
-// Newline starts a line as far in as the one before.
-func (e mut Editor) Newline() {
-    let mut changes []change
-    for s in e.Sels {
-        let line = e.Doc.Get(e.Doc.Start(e.Doc.LineOf(s.From())), s.From())
-        let mut add = []u8("\n")
-        append(mut add, line[:len(line) - len(bytes.TrimLeft(line, " \t"))]...)
-        append(mut changes, change{ at: s.From(), old: e.Doc.Get(s.From(), s.To()), new: add })
-    }
-    e.apply(changes, false)
-}
-
 // Delete removes the selections, or what m passes over where nothing is
 // selected.
 func (e mut Editor) Delete(m Motion) {
@@ -645,11 +634,15 @@ func (e mut Editor) Indent(left bool) {
         let line = e.Doc.Get(at, e.Doc.End(i))
         if !left {
             if len(line) > 0 {
-                append(mut changes, change{ at: at, new: []u8("    ") })
+                append(mut changes, change{ at: at, new: []u8(e.Unit) })
             }
             continue
         }
-        let mut n = min(len(line) - len(bytes.TrimLeft(line, " ")), 4)
+        let mut most = len(e.Unit)
+        if e.Unit == "\t" {
+            most = Tab
+        }
+        let mut n = min(len(line) - len(bytes.TrimLeft(line, " ")), most)
         if n == 0 && bytes.HasPrefix(line, []u8("\t")) {
             n = 1
         }

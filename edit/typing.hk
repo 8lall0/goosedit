@@ -1,0 +1,153 @@
+module edit
+
+import "strings"
+
+// Typing brackets and quotes, which come in twos, and the start of lines.
+
+let openers = "([{\"`"
+let closers = ")]}\"`"
+
+// next is the byte after a caret, 0 at the text's end.
+func (e Editor) next(at i64) u8 {
+    if at >= e.Doc.Len() {
+        return 0
+    }
+    return e.Doc.Get(at, at + 1)[0]
+}
+
+func (e Editor) before(at i64) u8 {
+    if at <= 0 {
+        return 0
+    }
+    return e.Doc.Get(at - 1, at)[0]
+}
+
+func (e Editor) every(f func(Sel) bool) bool {
+    for s in e.Sels {
+        if !f(s) {
+            return false
+        }
+    }
+    return true
+}
+
+// Type is Insert for what is typed: an opening bracket or quote brings the one
+// that closes it, or goes around what is selected; one that closes goes over
+// the same one after the caret.
+func (e mut Editor) Type(b []u8) {
+    if len(b) != 1 {
+        e.Insert(b)
+        return
+    }
+    let c = b[0]
+    let empty = e.every(func(s Sel) bool { return s.Anchor == s.Head })
+    if empty && strings.IndexByte(closers, c) >= 0 && e.every(func(s Sel) bool { return e.next(s.Head) == c }) {
+        for i in 0..len(e.Sels) {
+            let at = e.Sels[i].Head + 1
+            e.Sels[i] = Sel{ Anchor: at, Head: at, want: -1 }
+        }
+        return
+    }
+    let k = strings.IndexByte(openers, c)
+    let quote = c == '"' || c == '`'
+    if k < 0 || empty && !e.every(func(s Sel) bool {
+        let n = e.next(s.Head)
+        return (n <= ' ' || strings.IndexByte(")]},;:", n) >= 0) && !(quote && (kind([]u8{e.before(s.Head)}) == 1 || e.before(s.Head) == c))
+    }) {
+        e.Insert(b)
+        return
+    }
+    if !empty && !e.every(func(s Sel) bool { return s.Anchor != s.Head }) {
+        e.Insert(b)
+        return
+    }
+    let mut changes []change
+    let mut sels []Sel
+    for i, s in e.Sels {
+        append(mut changes, change{ at: s.From(), new: []u8{c} })
+        append(mut changes, change{ at: s.To(), new: []u8{closers[k]} })
+        let by = i * 2 + 1
+        append(mut sels, Sel{ Anchor: s.Anchor + by, Head: s.Head + by, want: -1 })
+    }
+    e.apply(changes, empty)
+    e.done[len(e.done) - 1].after = clone(sels)
+    e.Sels = sels
+}
+
+// paired reports whether the place at is between an opening bracket or quote
+// and the one that closes it.
+func (e Editor) paired(at i64) bool {
+    let b = e.before(at)
+    let k = strings.IndexByte(openers, b)
+    return b != 0 && k >= 0 && e.next(at) == closers[k]
+}
+
+// Unpair deletes both of a pair around each caret, and reports whether there
+// was one around all.
+func (e mut Editor) Unpair() bool {
+    if !e.every(func(s Sel) bool { return s.Anchor == s.Head && e.paired(s.Head) }) {
+        return false
+    }
+    let mut changes []change
+    for s in e.Sels {
+        append(mut changes, change{ at: s.Head - 1, old: e.Doc.Get(s.Head - 1, s.Head + 1) })
+    }
+    e.apply(changes, true)
+    return true
+}
+
+// Newline starts a line as far in as the one before, or a step further after
+// an opening bracket.
+func (e mut Editor) Newline() {
+    let mut changes []change
+    let mut sels []Sel
+    let mut shift = 0
+    for s in e.Sels {
+        let line = e.Doc.Get(e.Doc.Start(e.Doc.LineOf(s.From())), s.From())
+        let mut add = []u8("\n")
+        append(mut add, line[:blanks(line)]...)
+        let start = clone(add)
+        let b = e.before(s.From())
+        if b == '(' || b == '[' || b == '{' {
+            append(mut add, []u8(e.Unit)...)
+        }
+        let at = s.From() + shift + len(add)
+        if len(add) > len(start) && s.Anchor == s.Head && e.paired(s.Head) {
+            append(mut add, start...) // the closing one goes to a line of its own
+        }
+        append(mut sels, Sel{ Anchor: at, Head: at, want: -1 })
+        shift += len(add) - (s.To() - s.From())
+        append(mut changes, change{ at: s.From(), old: e.Doc.Get(s.From(), s.To()), new: add })
+    }
+    e.apply(changes, false)
+    e.done[len(e.done) - 1].after = clone(sels)
+    e.Sels = sels
+}
+
+// Learn finds what the text's lines start with: Unit is a tab, or some spaces.
+// Where none tells it is usual.
+func (e mut Editor) Learn(usual string) {
+    let mut tabbed = 0
+    let mut spaced = 0
+    let mut least = 8
+    for i in 0..min(e.Doc.Lines(), 1000) {
+        let line = e.Doc.Line(i, 64)
+        let n = blanks(line)
+        if n == 0 || n == len(line) {
+            continue
+        }
+        if line[0] == '\t' {
+            tabbed++
+        } else if n % 2 == 0 {
+            spaced++
+            least = min(least, n)
+        }
+    }
+    if tabbed > spaced {
+        e.Unit = "\t"
+    } else if spaced > 0 {
+        e.Unit = strings.Repeat(" ", least)
+    } else {
+        e.Unit = usual
+    }
+}

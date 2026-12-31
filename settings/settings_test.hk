@@ -1,0 +1,35 @@
+module settings
+
+import "os"
+import "path/filepath"
+import "strings"
+import "testing"
+
+func TestSettings(t mut testing.T) {
+    let file = filepath.Join(t.TempDir(), "goosedit", "settings.toml")
+    let a, err = Read(file)
+    if err != error.No || a.Size != 15.0 || a.Indent != 4 || !a.Picture || a.Font != "" {
+        t.Errorf("without a file: %v %v", a, err)
+    }
+    let e1 = Set(file, "size", "18")
+    let e2 = Set(file, "picture", "false")
+    let b, e3 = Read(file)
+    if e1 != error.No || e2 != error.No || e3 != error.No || b.Size != 18.0 || b.Picture || b.Indent != 4 {
+        t.Errorf("%v %v %v %v", b, e1, e2, e3)
+    }
+    let kept, _ = os.ReadFile(file)
+    let s, _ = string(kept)
+    if s != strings.Replace(strings.Replace(Start, "size = 15", "size = 18", 1), "picture = true", "picture = false", 1) {
+        t.Errorf("%v", s)
+    }
+    if put("a = 1 # x\nb = 2", "a", "3") != "a = 3 # x\nb = 2" || put("b = 2", "a", "3") != "a = 3\nb = 2" {
+        t.Errorf("put")
+    }
+    let _ = os.WriteFile(file, []u8("size = 900\nindent = -1"))
+    let c, _ = Read(file)
+    let _ = os.WriteFile(file, []u8("size = "))
+    let _, bad = Read(file)
+    if c.Size != 48.0 || c.Indent != 0 || !c.Picture || bad == error.No {
+        t.Errorf("%v %v", c, bad)
+    }
+}

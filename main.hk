@@ -17,6 +17,7 @@ import "keep"
 import "problems"
 import "run"
 import "search"
+import "settings"
 import "slices"
 import "strconv"
 import "strings"
@@ -79,6 +80,7 @@ struct App {
     warned   bool // closing with changes was tried once
     quit     bool
     dragging bool
+    tabbing  bool          // a tab is dragged, the one shown
     keeper   []keep.Keeper // none when nothing is kept
     names    i64           // how many names it was given
     alarm    time.Time     // when the loop is woken to keep a text
@@ -93,6 +95,7 @@ struct App {
     target   string         // the file or folder the bar's answer is for
     looks    i64            // pictures drawn, for Page.seen
     old      string         // the name to rename
+    usual    i64            // how many spaces a step is where a text does not tell
     declares []string       // what Ctrl+R offers
     declared map[string]i64 // the lines of what Ctrl+R offers
     boxing   bool           // a rectangle is dragged, from there
@@ -149,7 +152,7 @@ func (a mut App) open(name string) {
         a.view.note = fmt.Sprintf("Not opened: %v", err)
         return
     }
-    let page = Page{ half: a.view.pages[a.view.at].half, lang: langOf(file, doc), ed: edit.New(doc), file: file, disk: disk, told: -1 }
+    let page = Page{ half: a.view.pages[a.view.at].half, lang: langOf(file, doc), ed: editor(doc, file, a.usual), file: file, disk: disk, told: -1 }
     // an untouched text without a file makes room
     let at = a.view.at
     if a.view.pages[at].file == "" && !a.view.pages[at].ed.Changed() && a.view.pages[at].ed.Doc.Len() == 0 {
@@ -158,6 +161,19 @@ func (a mut App) open(name string) {
     }
     slices.Insert(mut a.view.pages, at + 1, page)
     a.view.at = at + 1
+}
+
+// editor edits doc; usual is how many spaces a step to the right is where the
+// text does not tell, 0 for a tab.
+func editor(doc own text.Doc, file string, usual i64) edit.Editor {
+    let mut e = edit.New(doc)
+    let mut unit = strings.Repeat(" ", usual)
+    // (Go and make want tabs)
+    if usual == 0 || strings.HasSuffix(file, ".go") || filepath.Base(file) == "Makefile" || strings.HasSuffix(file, ".mk") {
+        unit = "\t"
+    }
+    e.Learn(unit)
+    return e
 }
 
 func isHonk(file string) bool {
@@ -186,6 +202,10 @@ func (a mut App) save() {
     }
     a.view.pages[at].ed.Saved()
     a.view.pages[at].disk = watch.At(file)
+    let ours, _ = settings.File()
+    if file == ours {
+        a.use()
+    }
     if len(a.honk) > 0 && a.view.pages[at].told >= 0 {
         a.honk[0].Tell(file, problems.Change.Saved)
     }
@@ -637,6 +657,47 @@ func (a mut App) bar(prompt string, start string) {
     }
 }
 
+// tabTo moves the tab shown to where the ith is.
+func (a mut App) tabTo(i i64) {
+    a.view.pages[a.view.at].half = a.view.pages[i].half
+    for a.view.at != i {
+        let mut next = a.view.at + 1
+        if i < a.view.at {
+            next = a.view.at - 1
+        }
+        swap(mut a.view.pages, a.view.at, next)
+        a.view.at = next
+    }
+}
+
+// tabChoice does one of TabItems with the tab shown.
+func (a mut App) tabChoice(i i64) {
+    let mut at = a.view.at
+    let half = a.view.pages[at].half
+    match i {
+        0 {
+            a.closeTab(at)
+        }
+        1, 2 {
+            // the ones not saved stay
+            for let mut j = len(a.view.pages) - 1; j >= 0; j-- {
+                if j != at && (i == 1 || j > at) && a.view.pages[j].half == half && !a.view.pages[j].ed.Changed() {
+                    a.closeTab(j)
+                    if j < at {
+                        at--
+                    }
+                }
+            }
+        }
+        3 {
+            a.u.Win.Copy([]u8(a.view.pages[at].file))
+        }
+        else {
+            let _ = a.command('\\', false)
+        }
+    }
+}
+
 // closeTab closes the tab i; one with changes the second time only.
 func (a mut App) closeTab(i i64) {
     if a.view.pages[i].ed.Changed() && !a.view.pages[i].warned {
@@ -903,8 +964,30 @@ func (a mut App) command(sym i64, shift bool) bool {
         'r' {
             a.symbols()
         }
+        '+', '=', x11.Plus {
+            a.size(a.u.Size + 1.0)
+        }
+        '-', x11.Minus {
+            a.size(a.u.Size - 1.0)
+        }
+        '0' {
+            a.size(15.0)
+        }
         'M' {
             a.view.map = !a.view.map
+            a.set("picture", fmt.Sprintf("%v", a.view.map))
+        }
+        ',' {
+            let file, err = settings.File()
+            let mut failed = err
+            if failed == error.No {
+                failed = settings.Make(file)
+            }
+            if failed != error.No {
+                a.view.note = fmt.Sprintf("No settings: %v", failed)
+                return true
+            }
+            a.open(file)
         }
         'm' {
             let _, at = a.view.brackets()
@@ -932,6 +1015,52 @@ func (a mut App) command(sym i64, shift bool) bool {
         }
     }
     return true
+}
+
+// set writes a value in the settings' file.
+func (a mut App) set(name string, value string) {
+    let file, err = settings.File()
+    let mut failed = err
+    if failed == error.No {
+        failed = settings.Set(file, name, value)
+    }
+    if failed != error.No {
+        a.view.note = fmt.Sprintf("The settings are NOT kept: %v", failed)
+    }
+}
+
+// size makes the text that big, from now on.
+func (a mut App) size(size f64) {
+    a.zoom(size)
+    a.set("size", fmt.Sprintf("%v", a.u.Size))
+}
+
+// use does as the settings' file says.
+func (a mut App) use() {
+    let file, ferr = settings.File()
+    let s, err = settings.Read(file)
+    if ferr != error.No || err != error.No {
+        a.view.note = fmt.Sprintf("Settings not used: %v", err)
+        return
+    }
+    a.view.map = s.Picture
+    if s.Size != a.u.Size {
+        a.zoom(s.Size)
+    }
+    a.usual = s.Indent
+}
+
+// zoom makes the text size pixels big.
+func (a mut App) zoom(size f64) {
+    let was = a.view.lineH
+    a.u.Zoom(max(min(size, 48.0), 7.0))
+    a.view.lineH = a.u.LineH
+    a.view.cell = a.u.Cell
+    for i in 0..len(a.view.pages) { // the same lines stay in the window
+        a.view.pages[i].top *= a.view.lineH / was
+        a.view.pages[i].goal = a.view.pages[i].top
+        a.view.pages[i].over = 0.0
+    }
 }
 
 // symbols offers the declarations of the text shown.
@@ -1014,6 +1143,10 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         a.view.show()
         return
     }
+    if sym == x11.BackSpace && !ctrl && a.view.pages[a.view.at].ed.Unpair() {
+        a.view.show()
+        return
+    }
     if ui.Keys(mut a.view.pages[a.view.at].ed, sym, mods, page) {
         if !ctrl || sym != 'a' {
             a.view.show()
@@ -1028,7 +1161,8 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             if a.view.pages[a.view.at].ed.Spans() {
                 a.view.pages[a.view.at].ed.Indent(false)
             } else {
-                a.view.pages[a.view.at].ed.Insert([]u8("    "))
+                let unit = clone(a.view.pages[a.view.at].ed.Unit)
+                a.view.pages[a.view.at].ed.Insert([]u8(unit))
             }
         }
         x11.BackTab {
@@ -1117,7 +1251,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     }
                 }
             } else if typed != "" {
-                a.view.pages[a.view.at].ed.Insert([]u8(typed))
+                a.view.pages[a.view.at].ed.Type([]u8(typed))
                 a.suggest(typed)
             } else {
                 return // a modifier alone
@@ -1664,6 +1798,10 @@ func (a mut App) entry(i i64) {
 // choice does item i of the open menu.
 func (a mut App) choice(i i64) {
     a.view.menu.open = false
+    if a.view.menu.kind == OnTab {
+        a.tabChoice(i)
+        return
+    }
     if a.view.menu.kind != OnTree {
         let c = a.view.offers()[i]
         if a.view.choosing() {
@@ -1793,7 +1931,7 @@ func (a mut App) noticed() {
         if doc.Len() > 1 << 22 {
             // a big one without the undo, which would keep each old text
             a.forget(i)
-            a.view.pages[i] = Page{ half: a.view.pages[i].half, seen: a.view.pages[i].seen, lang: langOf(file, doc), ed: edit.New(doc), file: file, told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
+            a.view.pages[i] = Page{ half: a.view.pages[i].half, seen: a.view.pages[i].seen, lang: langOf(file, doc), ed: editor(doc, file, a.usual), file: file, told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
         } else {
             a.view.pages[i].ed.Rewrite(doc.Get(0, doc.Len()))
             a.view.pages[i].ed.Saved()
@@ -1835,6 +1973,7 @@ func (a mut App) press(x i64, y i64, mods i64) {
         }
         "tab" {
             a.view.at = hit.Row
+            a.tabbing = true
             return
         }
         "close" {
@@ -2007,6 +2146,9 @@ func (a mut App) take(e x11.Event) {
             if hit.Id == "tree" && a.view.prompt == "" {
                 let e = clone(a.view.tree.Entries[max(hit.Row, 0)]) // under the list: the folder itself
                 a.view.menu = Menu{ open: true, x: f64(x), y: f64(y), path: e.Path, dir: e.Dir, top: hit.Row <= 0, kind: OnTree, pick: -1 }
+            } else if (hit.Id == "tab" || hit.Id == "close") && a.view.prompt == "" {
+                a.view.at = hit.Row
+                a.view.menu = Menu{ open: true, kind: OnTab, x: f64(x), y: f64(y), pick: -1 }
             } else if hit.Id == "text" && a.view.prompt == "" {
                 a.view.at = a.view.shown(hit.Row)
                 let at = a.view.place(x, y)
@@ -2021,7 +2163,16 @@ func (a mut App) take(e x11.Event) {
             }
         }
         x11.Event.Move(x, y) {
-            if a.view.menu.open {
+            if a.tabbing {
+                let hit = a.u.At(f64(x), f64(y))
+                if (hit.Id == "tab" || hit.Id == "close") && hit.Row != a.view.at {
+                    // only once the pointer would still be on it there
+                    let wide = a.view.tabWidth(a.view.pages[a.view.at])
+                    if a.view.pages[hit.Row].half != a.view.pages[a.view.at].half || hit.Row > a.view.at && f64(x) >= hit.Rect.X + hit.Rect.W - wide || hit.Row < a.view.at && f64(x) < hit.Rect.X + wide {
+                        a.tabTo(hit.Row)
+                    }
+                }
+            } else if a.view.menu.open {
                 let hit = a.u.At(f64(x), f64(y))
                 if hit.Id == "menu" {
                     a.view.menu.pick = hit.Row
@@ -2041,6 +2192,7 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Release {
             a.view.pages[a.view.at].ed.Settle()
             a.dragging = false
+            a.tabbing = false
             a.boxing = false
         }
         x11.Event.Paste(b) {
@@ -2072,10 +2224,18 @@ func main() error {
     let _pipes = signal.Notify(make(chan os.Signal, 1), signal.SIGPIPE)
     let stats = os.Getenv("GOOSEDIT_STATS") != ""
     let title = "goosedit"
-    let u, ?uerr = ui.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
+    let file, _ = settings.File()
+    let mut s, serr = settings.Read(file)
+    if serr != error.No {
+        s = settings.Settings{ Size: 15.0, Indent: 4, Picture: true }
+    }
+    let u, ?uerr = ui.Open(title, 1100, 760, s.Font, s.Size, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = u.Win.Handles()
-    let view = View{ map: true, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
-    let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title }
+    let view = View{ map: s.Picture, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
+    let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
+    if serr != error.No {
+        a.view.note = fmt.Sprintf("Settings not used: %v", serr)
+    }
     for name in args[1:] {
         let info, serr = os.Stat(name)
         if serr == error.No && info.IsDir() {
@@ -2121,7 +2281,7 @@ func main() error {
         }
         for !(e is x11.Event.None) {
             // (a mouse that only passes by needs no new picture)
-            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.view.menu.open || len(a.view.tip.lines) > 0
+            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.tabbing || a.view.menu.open || len(a.view.tip.lines) > 0
             a.take(e)
             e = a.u.Win.Poll()
         }

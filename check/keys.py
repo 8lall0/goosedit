@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """keys.py TITLE EVENT...: sends keys and clicks to the window whose title holds
 TITLE, and to no other. An event is a key's X11 name with the modifiers before
-it (ctrl+shift+Left), type:TEXT (letters, digits, spaces and points), click:X,Y, menu:X,Y (the right button), move:X,Y, button:N,
+it (ctrl+shift+Left), type:TEXT (what the keyboard has a key for), click:X,Y, menu:X,Y (the right button), move:X,Y, button:N,
 drag:X,Y, up, wait:SECONDS, or id, which prints the window's number."""
 import ctypes as C, os, sys, time
 X = C.CDLL('libX11.so.6')
@@ -11,6 +11,7 @@ X.XFetchName.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(C.c_char_p)]
 X.XQueryTree.argtypes = [C.c_void_p, C.c_ulong] + [C.c_void_p] * 4
 X.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
 X.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.c_void_p]
+X.XkbKeycodeToKeysym.restype = C.c_ulong; X.XkbKeycodeToKeysym.argtypes = [C.c_void_p, C.c_ubyte, C.c_int, C.c_int]
 for f in ('XSync', 'XDefaultRootWindow'): getattr(X, f).argtypes = [C.c_void_p] + [C.c_int] * (f == 'XSync')
 class Ev(C.Structure):
     _fields_ = [('type', C.c_int), ('serial', C.c_ulong), ('sent', C.c_int), ('dpy', C.c_void_p), ('win', C.c_ulong), ('root', C.c_ulong),
@@ -37,7 +38,10 @@ for a in sys.argv[2:]:
     v = a.split(':', 1)[-1]
     if a == 'id': print(w)
     elif a.startswith('type:'):
-        for c in v: key('space' if c == ' ' else 'period' if c == '.' else ('shift+' if c.isupper() else '') + c)
+        for c in v:
+            code = X.XKeysymToKeycode(d, ord(c))
+            level = next(i for i in range(4) if X.XkbKeycodeToKeysym(d, code, 0, i) == ord(c))
+            send(2, code, (0, 1, 128, 129)[level])
     elif a.startswith('move:'): x, y = map(int, v.split(',')); send(6, 0, 0, x, y)
     elif a.startswith('shift+menu:'): x, y = map(int, v.split(',')); send(4, 3, 1, x, y)
     elif a.startswith('menu:'): x, y = map(int, v.split(',')); send(4, 3, 0, x, y)

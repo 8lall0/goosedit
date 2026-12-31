@@ -4,9 +4,11 @@
 # is the compiler; GOOSEDIT_SLOW=3 waits longer, on a busy computer. Needs an X display.
 cd "$(dirname "$0")/.." || exit 1
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-try.XXXX"); P=$W/p; mkdir -p "$P/sub"
-export XDG_STATE_HOME=$W/state XDG_DATA_HOME=$W/data GOOSEDIT_CHECK=1
+export XDG_STATE_HOME=$W/state XDG_DATA_HOME=$W/data XDG_CONFIG_HOME=$W/config GOOSEDIT_CHECK=1
 fail=0; Q=
 is() { # what, file, text
+  local i=0 # (a save waits for the disk: up to 5 s when others use it)
+  while [ -f "$2" ] && [ "$(cat "$2")" != "$3" ] && [ $((i++)) -lt 50 ]; do sleep 0.1; done
   if [ "$(cat "$2")" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $(head -c 300 "$2")"; fail=1; fi
 }
 start() { ./goosedit "$@" >> "$W/log" 2>&1 & Q=$!; sleep 1.2; }
@@ -72,6 +74,14 @@ keys ctrl+o type:f.t Return wait:0.2 ctrl+f type:cat wait:0.1 Return alt+c alt+w
 is "find: case, whole words" "$P/f.txt" $'dog Cat category\nx'
 keys ctrl+h alt+c alt+w alt+r type:c.t Return type:o Return ctrl+s wait:0.2 ctrl+w wait:0.2
 is "a regular expression replaced" "$P/f.txt" $'dog o oegory\nx'
+printf 'a\n\tb\n' > "$P/m.go"; sleep 1.3
+keys ctrl+o type:m.go Return wait:0.2 ctrl+plus ctrl+plus ctrl+End type:'f(x){' Return type:'"y' ctrl+s wait:0.2 ctrl+0 ctrl+w wait:0.2
+is "brackets in twos, and the file's tabs" "$P/m.go" $'a\n\tb\nf(x){\n\t"y"\n}'
+keys ctrl+comma wait:0.2 ctrl+End type:'indent = 2' ctrl+s wait:0.2
+grep -c "^indent" "$W/config/goosedit/settings.toml" > "$W/count"
+is "wrong settings are told, not used" "$W/count" 2
+keys ctrl+z ctrl+s wait:0.1 ctrl+plus wait:1.5 ctrl+w wait:0.2
+grep '^size' "$W/config/goosedit/settings.toml" > "$W/size"; is "Ctrl++ is kept in the settings" "$W/size" "size = 16.0"
 keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveall wait:0.1 Return wait:0.3
 is "commands by name" "$P/a.txt" k
 ends ctrl+q
@@ -82,6 +92,11 @@ is "the left half" "$P/a.txt" $'left2'
 is "the right half" "$P/b.txt" $'1right3'
 keys ctrl+w type:4 ctrl+s wait:0.3
 is "closing the right one leaves the left" "$P/a.txt" $'left24'
+ends ctrl+q
+
+printf 'a\n' > "$P/a.txt"; printf 'b\n' > "$P/b.txt"; start "$P/a.txt" "$P/b.txt"
+keys click:30,48 drag:60,48 drag:140,48 up wait:0.2 menu:30,48 wait:0.2 move:60,108 click:60,108 up wait:0.2 type:X ctrl+Tab type:Y ctrl+s wait:0.3
+is "a tab dragged, and the ones after it closed" "$P/b.txt" $'XYb'
 ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"

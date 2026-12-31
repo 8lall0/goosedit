@@ -38,7 +38,6 @@ let Mark u32 = 0xff5a4028
 let Caret u32 = 0xff66b8f0
 let Bar u32 = 0x60a09088
 
-let FontSize = 15.0
 let Pad = 12.0
 
 // Rect is a part of the window, in pixels.
@@ -118,6 +117,7 @@ struct slot {
 // Ui is a window and what is drawn in it.
 struct Ui {
     Win    x11.Window
+    Size   f64 // of the text, in pixels
     W      f64 // the window's size
     H      f64
     LineH  f64
@@ -142,19 +142,19 @@ struct loaded {
     err  error
 }
 
-func fontFile() ([]u8, error) {
+func fontFile(name string) ([]u8, error) {
     let named = os.Getenv("GOOSEDIT_FONT")
     if named != "" {
         return os.ReadFile(named)
     }
     // shortcut: asks fontconfig's program, until there is a font of our own
-    let out, ?err = exec.Command("fc-match", "-f", "%{file}", "monospace:fontformat=TrueType").Output()
-    let name, ?serr = string(out)
-    return os.ReadFile(strings.TrimSpace(name))
+    let out, ?err = exec.Command("fc-match", "-f", "%{file}", name).Output()
+    let file, ?serr = string(out)
+    return os.ReadFile(strings.TrimSpace(file))
 }
 
-func loadFont(to chan loaded) {
-    let data, err = fontFile()
+func loadFont(name string, to chan loaded) {
+    let data, err = fontFile(name)
     if err != error.No {
         send(to, loaded{ err: err })
         return
@@ -163,12 +163,17 @@ func loadFont(to chan loaded) {
     send(to, loaded{ font: f, err: perr })
 }
 
-// Open opens a window of w x h pixels. For tests (check) it does not take the
+// Open opens a window of w x h pixels, its text in the font called name, "" for
+// the system's one for programs, and size pixels high. For tests (check) it does not take the
 // keyboard, and Vulkan's use is checked.
-func Open(title string, w i64, h i64, check bool) (Ui, error) {
+func Open(title string, w i64, h i64, name string, size f64, check bool) (Ui, error) {
     // the font is looked for while the GPU starts: each takes a while
     let fonts = make(chan loaded, 1)
-    thread.Spawn(loadFont(fonts))
+    let mut wanted = name
+    if name == "" {
+        wanted = "monospace:fontformat=TrueType"
+    }
+    thread.Spawn(loadFont(wanted, fonts))
     let win, ?werr = x11.Open(title, w, h, check)
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, w, h, check)
@@ -177,12 +182,24 @@ func Open(title string, w i64, h i64, check bool) (Ui, error) {
         return Ui{}, errors.Wrap(got.err, "the font")
     }
     let f = take(mut got.font)
-    let scale = FontSize / f64(f.Units)
-    let asc = f64(f.Ascent) * scale
-    let tall = asc - f64(f.Descent - f.LineGap) * scale
-    let cell = f64(f.Advance(f.Index('0'))) * scale
-    let lineH = math.Ceil(tall * 1.15)
-    return Ui{ Win: win, W: f64(w), H: f64(h), LineH: lineH, Cell: cell, base: (lineH - tall) / 2.0 + asc, gpu: out, font: f }, error.No
+    let mut u = Ui{ Win: win, W: f64(w), H: f64(h), gpu: out, font: f }
+    u.Zoom(size)
+    return u, error.No
+}
+
+// Zoom makes the text size pixels big. Not between Begin and End.
+func (u mut Ui) Zoom(size f64) {
+    let scale = size / f64(u.font.Units)
+    let asc = f64(u.font.Ascent) * scale
+    let tall = asc - f64(u.font.Descent - u.font.LineGap) * scale
+    u.Size = size
+    u.Cell = f64(u.font.Advance(u.font.Index('0'))) * scale
+    u.LineH = math.Ceil(tall * 1.15)
+    u.base = (u.LineH - tall) / 2.0 + asc
+    u.slots = map[rune]slot{} // to be drawn again
+    u.x = 0
+    u.y = 0
+    u.row = 0
 }
 
 // Resized tells the size the window has now.
@@ -260,14 +277,14 @@ func (u mut Ui) Fill(r Rect, color u32) {
 func (u mut Ui) other(r rune) font.Glyph {
     let at = u.system(fmt.Sprintf("monospace:color=false:charset=%x", i64(r)))
     if at < 0 {
-        return u.font.Draw(0, FontSize)
+        return u.font.Draw(0, u.Size)
     }
     let g = u.more[at].Index(r)
     if g == 0 {
-        return u.font.Draw(0, FontSize)
+        return u.font.Draw(0, u.Size)
     }
-    let wide = f64(u.more[at].Advance(g)) * FontSize / f64(u.more[at].Units)
-    return u.more[at].Draw(g, FontSize * min(1.0, u.Cell * f64(max(edit.Cells(r), 1)) / max(wide, 1.0)))
+    let wide = f64(u.more[at].Advance(g)) * u.Size / f64(u.more[at].Units)
+    return u.more[at].Draw(g, u.Size * min(1.0, u.Cell * f64(max(edit.Cells(r), 1)) / max(wide, 1.0)))
 }
 
 // system reads the system's font for a fontconfig pattern: its place in
@@ -309,7 +326,7 @@ func (u mut Ui) glyph(r rune) slot {
     let g = u.font.Index(r)
     let mut d = font.Glyph{}
     if g != 0 || r < ' ' {
-        d = u.font.Draw(g, FontSize)
+        d = u.font.Draw(g, u.Size)
     } else {
         d = u.other(r)
     }

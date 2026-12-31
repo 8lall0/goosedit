@@ -1,0 +1,46 @@
+module edit
+
+import "testing"
+
+func typed(s string, a i64, b i64, keys string) string {
+    return after(s, a, b, func(e mut Editor) {
+        for i in 0..len(keys) {
+            if keys[i] == '\n' {
+                e.Newline()
+            } else if keys[i] == '<' {
+                if !e.Unpair() {
+                    e.Delete(Motion.Left)
+                }
+            } else {
+                e.Type([]u8{keys[i]})
+            }
+        }
+    })
+}
+
+func TestPairs(t mut testing.T) {
+    for c in [][2]string{
+        [2]string{typed("", 0, 0, "f(a)"), "f(a)[]"},
+        [2]string{typed("", 0, 0, "f("), "f([])"},
+        [2]string{typed("", 0, 0, "(<"), "[]"},
+        [2]string{typed("x", 0, 0, "("), "([]x"},
+        [2]string{typed("don", 3, 3, "\""), "don\"[]"},
+        [2]string{typed("ab c", 0, 2, "\""), "\"[ab]\" c"},
+        [2]string{typed("", 0, 0, "\"a\""), "\"a\"[]"},
+        [2]string{typed("  x ", 4, 4, "{\n"), "  x {\n      []\n  }"},
+        [2]string{typed("  if {", 6, 6, "\n"), "  if {\n      []"},
+        [2]string{typed("  a", 3, 3, "\n"), "  a\n  []"},
+        [2]string{typed("a", 1, 1, ")"), "a)[]"},
+    } {
+        if c[0] != c[1] {
+            t.Errorf("%q, not %q", c[0], c[1])
+        }
+    }
+    for c in [][2]string{[2]string{"a\n  b\n    c", "  "}, [2]string{"a\n\tb", "\t"}, [2]string{"a\n    b\n        c\n     * d", "    "}, [2]string{"a", "\t"}} {
+        let mut e = open(c[0])
+        e.Learn("\t")
+        if e.Unit != c[1] {
+            t.Errorf("%q: %q", c[0], e.Unit)
+        }
+    }
+}

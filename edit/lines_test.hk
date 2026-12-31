@@ -12,11 +12,11 @@ func after(s string, a i64, b i64, f func(mut Editor)) string {
     let from = e.Sels[0].From()
     let to = e.Sels[0].To()
     let shown = all[:from] + "[" + all[from:to] + "]" + all[to:]
-    if e.Changed() {
+    for e.Changed() {
         e.Undo()
-        if e.all() != s {
-            return "undone: " + e.all()
-        }
+    }
+    if e.all() != s {
+        return "undone: " + e.all()
     }
     return shown
 }

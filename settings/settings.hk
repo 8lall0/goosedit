@@ -1,0 +1,110 @@
+// Package settings is the file of what the user sets, a TOML text to edit in
+// goosedit itself.
+module settings
+
+import "encoding/toml"
+import "errors"
+import "os"
+import "path/filepath"
+import "strings"
+
+struct Settings {
+    Size    f64    `toml:"size"`
+    Font    string `toml:"font"`
+    Indent  i64    `toml:"indent"`
+    Picture bool   `toml:"picture"`
+}
+
+// Start is the file as it is made, with the values of a goosedit without one.
+let Start = `# goosedit's settings, used as soon as this file is saved.
+
+# the text's height in pixels; Ctrl++ and Ctrl+- write it here
+size = 15
+
+# a font's name, such as "JetBrains Mono"; "" is the system's for programs.
+# A change is seen at the next start
+font = ""
+
+# how many spaces a step to the right is, 0 for a tab, in a file where nothing
+# tells
+indent = 4
+
+# the small picture of the text at the right
+picture = true
+`
+
+// File is where the settings are.
+func File() (string, error) {
+    let mut base = os.Getenv("XDG_CONFIG_HOME")
+    if base == "" {
+        let home, ?err = os.UserHomeDir()
+        base = filepath.Join(home, ".config")
+    }
+    return filepath.Join(base, "goosedit", "settings.toml"), error.No
+}
+
+// text is the file's text, Start when there is none.
+func text(file string) (string, error) {
+    let b, err = os.ReadFile(file)
+    if errors.Is(err, os.ErrNotExist) {
+        return Start, error.No
+    }
+    let ?_ = err
+    return string(b)
+}
+
+// Read reads the file. What it does not say, or says wrong, is as in Start.
+func Read(file string) (Settings, error) {
+    let mut s = Settings{ Size: 15.0, Indent: 4, Picture: true }
+    let t, ?err = text(file)
+    let mut got = s
+    let ?uerr = toml.Unmarshal([]u8(t), mut got)
+    got.Size = max(min(got.Size, 48.0), 7.0)
+    got.Indent = max(min(got.Indent, 8), 0)
+    return got, error.No
+}
+
+// put is t with name's value changed, its comments left; at the start when
+// name is not in it.
+func put(t string, name string, value string) string {
+    let mut out []string
+    let mut there = false
+    for line in strings.Split(t, "\n") {
+        let key, rest, ok = strings.Cut(line, "=")
+        if ok && !there && strings.TrimSpace(key) == name {
+            there = true
+            let _, comment, has = strings.Cut(rest, "#")
+            let mut new = name + " = " + value
+            if has {
+                new += " #" + comment
+            }
+            append(mut out, new)
+        } else {
+            append(mut out, line)
+        }
+    }
+    let all = strings.Join(out, "\n")
+    if there {
+        return all
+    }
+    return name + " = " + value + "\n" + all
+}
+
+// Make writes the file when there is none.
+func Make(file string) error {
+    let _, err = os.Stat(file)
+    if !errors.Is(err, os.ErrNotExist) {
+        return err
+    }
+    let ?merr = os.MkdirAll(filepath.Dir(file))
+    return os.WriteFile(file, []u8(Start))
+}
+
+// Set changes one value in the file, a number or true or false.
+func Set(file string, name string, value string) error {
+    let ?err = Make(file)
+    let t, ?rerr = text(file)
+    let fresh = file + ".new"
+    let ?werr = os.WriteFile(fresh, []u8(put(t, name, value)))
+    return os.Rename(fresh, file)
+}
