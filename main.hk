@@ -1,13 +1,10 @@
 // goosedit: a text editor.
 module main
 
-import "bytes"
 import "edit"
 import "encoding/json"
 import "errors"
 import "fmt"
-import "font"
-import "gpu"
 import "math"
 import "os"
 import "os/exec"
@@ -22,7 +19,7 @@ import "text"
 import "thread"
 import "time"
 import "tree"
-import "unicode/utf8"
+import "ui"
 import "x11"
 
 // save writes the text to a new file beside name and puts it in its place, so
@@ -45,33 +42,6 @@ func save(ed edit.Editor, name string) error {
     return os.Rename(fresh, real)
 }
 
-func fontFile() ([]u8, error) {
-    let named = os.Getenv("GOOSEDIT_FONT")
-    if named != "" {
-        return os.ReadFile(named)
-    }
-    // shortcut: asks fontconfig's program, until goosedit has a font of its own
-    let out, ?err = exec.Command("fc-match", "-f", "%{file}", "monospace:fontformat=TrueType").Output()
-    let name, ?serr = string(out)
-    return os.ReadFile(strings.TrimSpace(name))
-}
-
-// Loaded is the font, or why there is none.
-struct Loaded {
-    font font.Font
-    err  error
-}
-
-func loadFont(to chan Loaded) {
-    let data, err = fontFile()
-    if err != error.No {
-        send(to, Loaded{ err: err })
-        return
-    }
-    let f, perr = font.Parse(data)
-    send(to, Loaded{ font: f, err: perr })
-}
-
 // Spot is a place in a file.
 struct Spot {
     File string `json:"file"`
@@ -81,12 +51,10 @@ struct Spot {
 // App is the editor and its window.
 struct App {
     view     View
-    win      x11.Window
-    out      gpu.Gpu
+    u        ui.Ui
     title    string
     warned   bool // closing with changes was tried once
     quit     bool
-    resized  bool
     dragging bool
     keeper   []keep.Keeper // none when nothing is kept
     names    i64           // how many names it was given
@@ -94,6 +62,8 @@ struct App {
     session  string        // the last one kept
     sessions bool          // this goosedit's session is kept
     what     string        // what to replace
+    query    string        // what was looked for last
+    wanted   string        // the answer the last search was for
     pressed  time.Time     // when the button last went down, and where
     px       i64
     py       i64
@@ -122,7 +92,7 @@ func (a mut App) name() {
         t = "* " + t
     }
     if t != a.title {
-        a.win.Title(t)
+        a.u.Win.Title(t)
         a.title = t
     }
 }
@@ -234,7 +204,7 @@ func (a mut App) saveAs(name string) {
 // start runs honk lsp, for the errors in Honk files.
 func (a mut App) start() {
     a.asked = true
-    let conn, id = a.win.Handles()
+    let conn, id = a.u.Win.Handles()
     let h, err = problems.Start(honkName(), func() { x11.Wake(conn, u32(id)) })
     if err != error.No {
         a.view.note = fmt.Sprintf("No errors are shown: %v (honk has to be in PATH)", err)
@@ -374,9 +344,7 @@ func (a mut App) offered(sym i64) bool {
             if sym != x11.TabKey && !a.view.chosen {
                 return false
             }
-            let w, _ = a.view.word()
-            let label = clone(items[min(a.view.item, n - 1)].Label)
-            a.view.pages[a.view.at].ed.Insert([]u8(label[len(w):]))
+            a.accept(min(a.view.item, n - 1))
             truncate(mut a.view.items, 0)
         }
         else {
@@ -384,6 +352,16 @@ func (a mut App) offered(sym i64) bool {
         }
     }
     return true
+}
+
+// accept writes the rest of the ith item offered.
+func (a mut App) accept(i i64) {
+    let items = a.view.fitting()
+    if i < 0 || i >= len(items) {
+        return
+    }
+    let w, _ = a.view.word()
+    a.view.pages[a.view.at].ed.Insert([]u8(items[i].Label[len(w):]))
 }
 
 // where goes to the definition of what is at the caret, when honk answers.
@@ -454,10 +432,10 @@ func (a mut App) format() {
 
 // bar opens the bar at the bottom, asking prompt.
 func (a mut App) bar(prompt string, start string) {
-    a.view.asking = true
     a.view.lost = false
     a.view.prompt = prompt
-    a.view.query = start
+    a.view.field = ui.NewField(start)
+    a.wanted = start
 }
 
 // closeTab closes the tab i; one with changes the second time only.
@@ -528,7 +506,7 @@ func (a mut App) keep() {
     }
     if next > 0 * time.Second && now.Sub(a.alarm) >= 0 * time.Second {
         a.alarm = now.Add(next)
-        let conn, id = a.win.Handles()
+        let conn, id = a.u.Win.Handles()
         thread.Spawn(later(next, func() { x11.Wake(conn, u32(id)) }))
     }
     let s = a.opened()
@@ -703,8 +681,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     let extend = mods & x11.Shift != 0
     let ctrl = mods & x11.Control != 0
     let page = max(i64(a.view.room() / a.view.lineH) - 2, 1)
-    if a.view.asking && !ctrl {
-        a.ask(sym, mods, typed)
+    if a.view.prompt != "" && a.ask(sym, mods, typed) {
         return
     }
     if !ctrl || sym != 'w' {
@@ -729,37 +706,13 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         a.view.show()
         return
     }
+    if ui.Keys(mut a.view.pages[a.view.at].ed, sym, mods, page) {
+        if !ctrl || sym != 'a' {
+            a.view.show()
+        }
+        return
+    }
     match sym {
-        x11.Left {
-            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
-        }
-        x11.Right {
-            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right), extend)
-        }
-        x11.Up {
-            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(-1), extend)
-        }
-        x11.Down {
-            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(1), extend)
-        }
-        x11.PageUp {
-            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(-page), extend)
-        }
-        x11.PageDown {
-            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(page), extend)
-        }
-        x11.Home {
-            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.TextStart, edit.Motion.LineStart), extend)
-        }
-        x11.End {
-            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.TextEnd, edit.Motion.LineEnd), extend)
-        }
-        x11.BackSpace {
-            a.view.pages[a.view.at].ed.Delete(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left))
-        }
-        x11.Delete {
-            a.view.pages[a.view.at].ed.Delete(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right))
-        }
         x11.Return, x11.Enter {
             a.view.pages[a.view.at].ed.Newline()
         }
@@ -777,23 +730,13 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             a.view.pages[a.view.at].ed.Single()
         }
         x11.F3 {
-            a.bar("Find: ", clone(a.view.query))
-            a.ask(sym, mods, typed)
+            a.bar(Find, clone(a.query))
+            a.answered(extend)
             return
         }
         else {
             if ctrl {
                 match sym {
-                    'z' {
-                        a.view.pages[a.view.at].ed.Undo()
-                    }
-                    'Z', 'y' {
-                        a.view.pages[a.view.at].ed.Redo()
-                    }
-                    'a' {
-                        a.view.pages[a.view.at].ed.All()
-                        return // the view stays where it is
-                    }
                     '/', x11.Slash {
                         a.view.pages[a.view.at].ed.Comment(commentMark(a.view.pages[a.view.at].file))
                     }
@@ -805,34 +748,27 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                         a.view.pages[a.view.at].ed.Next()
                     }
                     'h' {
-                        a.bar(Replace, clone(a.view.query))
+                        a.bar(Replace, clone(a.query))
                         return
                     }
                     'I' {
                         a.format()
                     }
                     'f' {
-                        let mut start = clone(a.view.query)
+                        let mut start = clone(a.query)
                         let b = a.view.pages[a.view.at].ed.Selected()
                         let s, serr = string(b)
                         if len(b) > 0 && len(b) < 200 && serr == error.No && !strings.Contains(s, "\n") {
                             start = s
                         }
-                        a.bar("Find: ", start)
+                        a.bar(Find, start)
                         return
                     }
                     'c', 'x' {
-                        let b = a.view.pages[a.view.at].ed.Selected()
-                        if len(b) == 0 {
-                            return
-                        }
-                        a.win.Copy(b)
-                        if sym == 'x' {
-                            a.view.pages[a.view.at].ed.Delete(edit.Motion.Left)
-                        }
+                        copyText(mut a.view.pages[a.view.at].ed, mut a.u, sym == 'x')
                     }
                     'v' {
-                        a.win.AskPaste()
+                        a.u.Win.AskPaste()
                         return
                     }
                     else {
@@ -850,10 +786,22 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     a.view.show()
 }
 
+// copyText puts what is selected on the clipboard, and with cut takes it away.
+func copyText(ed mut edit.Editor, u mut ui.Ui, cut bool) {
+    let b = ed.Selected()
+    if len(b) == 0 {
+        return
+    }
+    u.Win.Copy(b)
+    if cut {
+        ed.Delete(edit.Motion.Left)
+    }
+}
+
 // find selects the next place of what is asked for from the place at on, or
 // the one before it.
 func (a mut App) find(at i64, back bool) {
-    let what = []u8(a.view.query)
+    let what = []u8(a.view.field.Text())
     let mut to = -1
     if back {
         to = a.view.pages[a.view.at].ed.FindBack(what, at)
@@ -869,7 +817,7 @@ func (a mut App) find(at i64, back bool) {
 
 // choose finds the files that answer the query.
 func (a mut App) choose() {
-    a.view.found = tree.Match(a.view.files, a.view.query, 12)
+    a.view.found = tree.Match(a.view.files, a.view.field.Text(), 12)
     a.view.pick = 0
 }
 
@@ -886,7 +834,7 @@ func (a mut App) goTo(sym i64) bool {
         }
         x11.Return, x11.Enter {
             if n > 0 {
-                a.view.asking = false
+                a.view.prompt = ""
                 a.open(filepath.Join(a.view.tree.Entries[0].Path, a.view.found[a.view.pick]))
             }
         }
@@ -899,96 +847,135 @@ func (a mut App) goTo(sym i64) bool {
     return true
 }
 
-// ask takes a key while the bar for finding is open.
-func (a mut App) ask(sym i64, mods i64, typed string) {
+// ask takes a key while the bar asks something, and reports whether it was one
+// for the bar.
+func (a mut App) ask(sym i64, mods i64, typed string) bool {
     if a.view.prompt == GoTo && a.goTo(sym) {
-        return
+        return true
     }
-    let s = a.view.pages[a.view.at].ed.Sels[0]
-    let finding = a.view.prompt == "Find: "
+    let ctrl = mods & x11.Control != 0
     match sym {
         x11.Escape {
-            a.view.asking = false
+            a.view.prompt = ""
         }
         x11.Return, x11.Enter, x11.F3 {
-            if !finding {
-                a.view.asking = false
-                if a.view.prompt == ToLine {
-                    a.line(a.view.query)
-                } else if a.view.prompt == Replace {
-                    if a.view.query != "" {
-                        a.what = clone(a.view.query)
-                        a.bar(With, "")
-                    }
-                } else if a.view.prompt == With {
-                    let n = a.view.pages[a.view.at].ed.ReplaceAll([]u8(a.what), []u8(a.view.query))
-                    a.view.note = fmt.Sprintf("%v replaced", n)
-                    a.view.show()
-                } else {
-                    a.saveAs(clone(a.view.query))
-                }
-                return
-            }
-            if mods & x11.Shift != 0 {
-                a.find(s.From(), true)
-            } else {
-                a.find(s.To(), false)
-            }
-        }
-        x11.BackSpace {
-            let _, n = utf8.DecodeLastRuneInString(a.view.query)
-            a.view.query = clone(a.view.query[:len(a.view.query) - n])
-            if finding {
-                a.find(s.From(), false)
-            } else if a.view.prompt == GoTo {
-                a.choose()
-            }
+            a.answered(mods & x11.Shift != 0)
         }
         else {
-            if typed != "" {
-                a.view.query += typed
-                if finding {
-                    a.find(s.From(), false)
-                } else if a.view.prompt == GoTo {
-                    a.choose()
-                }
+            if ctrl && (sym == 'c' || sym == 'x') {
+                copyText(mut a.view.field.Ed, mut a.u, sym == 'x')
+            } else if ctrl && sym == 'v' {
+                a.u.Win.AskPaste()
+            } else if !a.view.field.Key(sym, mods, typed) {
+                return false
             }
+            a.wrote()
         }
+    }
+    return true
+}
+
+// wrote looks again for what the bar asks for, when that was changed.
+func (a mut App) wrote() {
+    let now = a.view.field.Text()
+    if now == a.wanted {
+        return
+    }
+    a.wanted = now
+    if a.view.prompt == Find {
+        a.find(a.view.pages[a.view.at].ed.Sels[0].From(), false)
+    } else if a.view.prompt == GoTo {
+        a.choose()
     }
 }
 
-func pick(first bool, a edit.Motion, b edit.Motion) edit.Motion {
-    if first {
-        return a
+// answered does what the bar was opened for.
+func (a mut App) answered(back bool) {
+    let s = a.view.pages[a.view.at].ed.Sels[0]
+    let answer = a.view.field.Text()
+    let prompt = clone(a.view.prompt)
+    if prompt == Find {
+        a.query = answer
+        if back {
+            a.find(s.From(), true)
+        } else {
+            a.find(s.To(), false)
+        }
+        return
     }
-    return b
+    a.view.prompt = ""
+    if prompt == ToLine {
+        a.line(answer)
+    } else if prompt == Replace {
+        if answer != "" {
+            a.what = answer
+            a.bar(With, "")
+        }
+    } else if prompt == With {
+        let n = a.view.pages[a.view.at].ed.ReplaceAll([]u8(a.what), []u8(answer))
+        a.view.note = fmt.Sprintf("%v replaced", n)
+        a.view.show()
+    } else {
+        a.saveAs(answer)
+    }
+}
+
+// entry opens a file of the sidebar, or opens or closes a folder.
+func (a mut App) entry(i i64) {
+    if !a.view.tree.Entries[i].Dir {
+        a.open(clone(a.view.tree.Entries[i].Path))
+        return
+    }
+    let err = a.view.tree.Toggle(i)
+    if err != error.No {
+        a.view.note = fmt.Sprintf("Not opened: %v", err)
+    }
 }
 
 // press is a press of the left button.
 func (a mut App) press(x i64, y i64, mods i64) {
-    if f64(x) < a.view.x0() {
-        let i = a.view.entryAt(y)
-        if i < 0 {
-            return
-        }
-        if !a.view.tree.Entries[i].Dir {
-            a.open(clone(a.view.tree.Entries[i].Path))
-            return
-        }
-        let err = a.view.tree.Toggle(i)
-        if err != error.No {
-            a.view.note = fmt.Sprintf("Not opened: %v", err)
+    let hit = a.u.At(f64(x), f64(y))
+    if a.view.prompt == GoTo && hit.Id != "found" && hit.Id != "field" {
+        if hit.Row == -2 {
+            a.view.prompt = "" // outside of it
         }
         return
     }
-    if f64(y) < a.view.y0() {
-        let i, sign = a.view.tabAt(x)
-        if i >= 0 && sign {
-            a.closeTab(i)
-        } else if i >= 0 {
-            a.view.at = i
+    match hit.Id {
+        "tree" {
+            if hit.Row >= 0 {
+                a.entry(hit.Row)
+            }
+            return
         }
-        return
+        "tab" {
+            a.view.at = hit.Row
+            return
+        }
+        "close" {
+            a.closeTab(hit.Row)
+            return
+        }
+        "found" {
+            if hit.Row >= 0 {
+                a.view.pick = hit.Row
+                let _ = a.goTo(x11.Return)
+            }
+            return
+        }
+        "offer" {
+            a.accept(hit.Row)
+            return
+        }
+        "field" {
+            a.view.field.Click(a.u, hit.Rect, f64(x), mods & x11.Shift != 0)
+            return
+        }
+        "text" {
+        }
+        else {
+            return
+        }
     }
     let twice = time.Since(a.pressed) < 400 * time.Millisecond && math.Abs(f64(x - a.px)) < 4.0 && math.Abs(f64(y - a.py)) < 4.0
     a.pressed = time.Now()
@@ -1012,14 +999,19 @@ func (a mut App) take(e x11.Event) {
             a.quit = true // the texts stay kept
         }
         x11.Event.Resize(w, h) {
-            a.resized = a.resized || w != a.out.W || h != a.out.H
+            a.u.Resized(w, h)
         }
-        x11.Event.Scroll(d, x) {
-            if f64(x) < a.view.x0() {
-                let most = max(f64(len(a.view.tree.Entries)) * a.view.lineH + 12.0 - a.view.h, 0.0)
-                a.view.side = max(min(a.view.side + f64(d) * a.view.lineH * 3.0, most), 0.0)
-            } else {
-                a.view.pages[a.view.at].goal += f64(d) * a.view.lineH * 3.0
+        x11.Event.Scroll(d, x, y) {
+            let by = f64(d) * a.view.lineH * 3.0
+            match a.u.At(f64(x), f64(y)).Id {
+                "tree" {
+                    a.view.side += by
+                }
+                "text" {
+                    a.view.pages[a.view.at].goal += by
+                }
+                else {
+                }
             }
         }
         x11.Event.Slide(d) {
@@ -1036,16 +1028,8 @@ func (a mut App) take(e x11.Event) {
         }
         x11.Event.Press(x, y, mods) {
             a.view.note = ""
-            truncate(mut a.view.items, 0)
-            if a.view.asking && a.view.prompt == GoTo {
-                a.view.asking = false
-                let i = a.view.foundAt(x, y)
-                if i >= 0 {
-                    a.open(filepath.Join(a.view.tree.Entries[0].Path, a.view.found[i]))
-                }
-                return
-            }
             a.press(x, y, mods)
+            truncate(mut a.view.items, 0)
         }
         x11.Event.Drag(x, y) {
             if a.dragging {
@@ -1058,12 +1042,9 @@ func (a mut App) take(e x11.Event) {
             a.dragging = false
         }
         x11.Event.Paste(b) {
-            if a.view.asking {
-                let line, _, _ = bytes.Cut(b, []u8("\n"))
-                let text, err = string(line)
-                if err == error.No {
-                    a.ask(0, 0, text)
-                }
+            if a.view.prompt != "" {
+                a.view.field.Insert(b)
+                a.wrote()
                 return
             }
             a.view.pages[a.view.at].ed.Insert(b)
@@ -1088,25 +1069,11 @@ func main() error {
     // writing to a honk lsp that ended must not end goosedit, with its texts
     let _pipes = signal.Notify(make(chan os.Signal, 1), signal.SIGPIPE)
     let stats = os.Getenv("GOOSEDIT_STATS") != ""
-    // the font is looked for while the GPU starts: each takes a while
-    let fonts = make(chan Loaded, 1)
-    thread.Spawn(loadFont(fonts))
     let title = "goosedit"
-    let win, ?werr = x11.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
-    let conn, id = win.Handles()
-    let out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
-    let mut loaded, _ = recv(fonts)
-    let ?ferr = loaded.err
-    let f = take(mut loaded.font)
-    let scale = FontSize / f64(f.Units)
-    let asc = f64(f.Ascent) * scale
-    let tall = asc - f64(f.Descent - f.LineGap) * scale
-    let cell = f64(f.Advance(f.Index('0'))) * scale
-    let lineH = math.Ceil(tall * 1.15)
-    let view = View{ pages: []Page{blank()}, lineH: lineH, base: (lineH - tall) / 2.0 + asc, cell: cell, glyphs: Glyphs{ font: f } }
-    let mut a = App{ view: view, win: win, out: out, title: title }
-    a.view.w = 1100.0
-    a.view.h = 760.0
+    let u, ?uerr = ui.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
+    let conn, id = u.Win.Handles()
+    let view = View{ pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
+    let mut a = App{ view: view, u: u, title: title }
     for name in args[1:] {
         let info, serr = os.Stat(name)
         if serr == error.No && info.IsDir() {
@@ -1144,23 +1111,20 @@ func main() error {
         trip = 300
     }
     for !a.quit {
-        let mut e = a.win.Poll()
+        let mut e = a.u.Win.Poll()
         if e is x11.Event.None && !dirty {
             a.keep()
-            e = a.win.Wait()
+            e = a.u.Win.Wait()
             last = time.Now()
         }
         for !(e is x11.Event.None) {
             dirty = true
             a.take(e)
-            e = a.win.Poll()
+            e = a.u.Win.Poll()
         }
-        if a.resized {
-            let ?rerr = a.out.Resize(a.out.W, a.out.H)
-            a.resized = false
-        }
-        a.view.w = f64(a.out.W)
-        a.view.h = f64(a.out.H)
+        let ?berr = a.u.Begin()
+        a.view.w = a.u.W
+        a.view.h = a.u.H
         a.name()
         if frames > 0 {
             a.tell()
@@ -1177,19 +1141,18 @@ func main() error {
         let now = time.Now()
         let still = a.view.move(min(now.Sub(last).Seconds(), 0.05))
         last = now
-        let whole = a.view.build(mut a.out)
+        let whole = a.view.build(mut a.u)
         let took = time.Since(now)
-        let same, ?draw = a.out.Draw(mut a.view.quads, Back)
+        let same, ?draw = a.u.End()
         frames++
         work += took
         worst = max(worst, took)
         if frames == 1 && stats {
             fmt.Println("files read after", opened, "first picture after", time.Since(start))
         }
-        a.resized = !same
-        dirty = !still || !whole || a.resized || trip > 0 || frames == 1
+        dirty = !still || !whole || !same || trip > 0 || frames == 1
         if stats && trip == 0 && !dirty {
-            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(a.view.quads), "pieces,", a.view.pages[a.view.at].ed.Doc.Lines(), "lines")
+            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", a.u.Pieces(), "pieces,", a.view.pages[a.view.at].ed.Doc.Lines(), "lines")
             return error.No
         }
     }

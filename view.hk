@@ -3,8 +3,6 @@ module main
 
 import "bytes"
 import "edit"
-import "font"
-import "gpu"
 import "math"
 import "path/filepath"
 import "problems"
@@ -12,75 +10,25 @@ import "strings"
 import "time"
 import "syntax"
 import "tree"
+import "ui"
 import "unicode"
 import "unicode/utf8"
 
 // colors are 0xAABBGGRR
-let Back u32 = 0xff221b17
-let Ink u32 = 0xffd4c8c0
-let Faint u32 = 0xff6e5f56
 let Comment u32 = 0xff7e7468
 let Text u32 = 0xff8fcf9f
 let Number u32 = 0xff7fb4f0
 let Keyword u32 = 0xffe0a07a
 let Type u32 = 0xffd0c36c
 let Call u32 = 0xff8fd4ec
-let Mark u32 = 0xff5a4028
-let Now u32 = 0xff2a221d
 let Wrong u32 = 0xff6a6af0
-let Caret u32 = 0xff66b8f0
-let Bar u32 = 0x60a09088
 
-let FontSize = 15.0
-let Pad = 12.0
+let Find = "Find: "
 let ToLine = "Go to line: "
 let Replace = "Replace all: "
 let With = "With: "
 let GoTo = "Go to file: "
 let SideWidth = 240.0
-let Side u32 = 0xff1d1713
-
-// Slot is where a glyph is in the sheet, and how it is placed.
-struct Slot {
-    u    f32
-    v    f32
-    w    f32
-    h    f32
-    left f32
-    top  f32
-}
-
-// Glyphs draws glyphs when they are first needed and keeps them.
-struct Glyphs {
-    font  font.Font
-    slots map[rune]Slot
-    x     i64 // the next free place in the sheet
-    y     i64
-    row   i64 // the height of the row being filled
-}
-
-func (g mut Glyphs) slot(r rune, out mut gpu.Gpu) Slot {
-    let s, found = g.slots.get(r)
-    if found {
-        return s
-    }
-    let d = g.font.Draw(g.font.Index(r), FontSize)
-    if g.x + d.W > gpu.SheetSize {
-        g.x = 0
-        g.y += g.row + 1
-        g.row = 0
-    }
-    let mut made Slot
-    // shortcut: once the sheet is full new glyphs stay blank, when a text uses thousands of signs
-    if d.W > 0 && g.y + d.H <= gpu.SheetSize {
-        out.Paint(g.x, g.y, d.W, d.H, d.Pix)
-        made = Slot{ u: f32(g.x), v: f32(g.y), w: f32(d.W), h: f32(d.H), left: f32(d.Left), top: f32(d.Top) }
-        g.x += d.W + 1
-        g.row = max(g.row, d.H)
-    }
-    g.slots.set(r, made)
-    return made
-}
 
 // Page is an open text.
 struct Page {
@@ -110,31 +58,28 @@ func (p Page) title() string {
 
 // View is what the window shows of a text.
 struct View {
-    pages  []Page // the open texts, never none
-    at     i64    // the one shown
-    tree   tree.Tree
-    folder bool // a folder is open: show the sidebar
-    side   f64  // how far the sidebar is scrolled
-    w      f64  // the window's size
-    h      f64
-    note   string          // told at the bottom until the next key
-    prompt string          // what the bar asks: "Find: ", "Save as: "
-    files  []tree.File     // what Ctrl+P chooses from
-    found  []string        // those that answer the query
-    pick   i64             // the one chosen
-    items  []problems.Item // what could be written where the word at start is
-    start  i64
-    item   i64  // the one chosen
-    chosen bool // with the arrows
-    glyphs Glyphs
-    quads  []gpu.Quad
-    asking bool   // the bar for finding is open
-    query  string // what is looked for
-    lost   bool   // it is nowhere
-    spans  []syntax.Span
-    lineH  f64
-    base   f64 // from a line's top to its baseline
-    cell   f64 // a character's width
+    pages   []Page // the open texts, never none
+    at      i64    // the one shown
+    tree    tree.Tree
+    folder  bool // a folder is open: show the sidebar
+    side    f64  // how far the sidebar is scrolled
+    w       f64  // the window's size
+    h       f64
+    note    string          // told at the bottom until the next key
+    prompt  string          // what the bar asks: "Find: ", "Save as: "; "" when it is not open
+    field   ui.Field        // the answer
+    lost    bool            // what is looked for is nowhere
+    files   []tree.File     // what Ctrl+P chooses from
+    found   []string        // those that answer the query
+    pick    i64             // the one chosen
+    foundAt f64             // how far the list of them is scrolled
+    items   []problems.Item // what could be written where the word at start is
+    start   i64
+    item    i64  // the one chosen
+    chosen  bool // with the arrows
+    spans   []syntax.Span
+    lineH   f64
+    cell    f64 // a character's width
 }
 
 // x0 and y0 are where the area for the text starts, right of the sidebar and
@@ -152,7 +97,7 @@ func (v View) y0() f64 {
 
 // room is the height of the area for the text.
 func (v View) room() f64 {
-    if v.asking && v.prompt != GoTo {
+    if v.prompt != "" && v.prompt != GoTo {
         return max(v.h - v.y0() - v.lineH - 10.0, 1.0)
     }
     return max(v.h - v.y0(), 1.0)
@@ -160,12 +105,12 @@ func (v View) room() f64 {
 
 // left is where the text starts, after the line numbers.
 func (v View) left() f64 {
-    return v.x0() + Pad * 3.0 + f64(len(str(v.pages[v.at].ed.Doc.Lines()))) * v.cell
+    return v.x0() + ui.Pad * 3.0 + f64(len(str(v.pages[v.at].ed.Doc.Lines()))) * v.cell
 }
 
 // place is the text's place at a pixel of the window.
 func (v View) place(x i64, y i64) i64 {
-    let line = i64(math.Floor((f64(y) - v.y0() - Pad + v.pages[v.at].top) / v.lineH))
+    let line = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
     let col = i64(max(math.Floor((f64(x) - v.left() + v.pages[v.at].over) / v.cell + 0.5), 0.0))
     return v.pages[v.at].ed.At(line, col)
 }
@@ -176,9 +121,9 @@ func (v mut View) show() {
     let y = f64(v.pages[v.at].ed.Doc.LineOf(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)) * v.lineH
     let room = min(v.lineH * 2.0, h / 4.0)
     v.pages[v.at].goal = min(v.pages[v.at].goal, max(y - room, 0.0))
-    v.pages[v.at].goal = max(v.pages[v.at].goal, y + Pad * 2.0 + v.lineH + room - h)
+    v.pages[v.at].goal = max(v.pages[v.at].goal, y + ui.Pad * 2.0 + v.lineH + room - h)
     let at = f64(v.pages[v.at].ed.Column(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)) * v.cell
-    let wide = max(v.w - v.left() - Pad * 2.0, v.cell)
+    let wide = max(v.w - v.left() - ui.Pad * 2.0, v.cell)
     let beside = min(v.cell * 4.0, wide / 4.0)
     if at < v.pages[v.at].over {
         v.pages[v.at].over = max(at - beside, 0.0)
@@ -189,7 +134,7 @@ func (v mut View) show() {
 
 // slide scrolls sideways by d steps, as far as the longest line in the window.
 func (v mut View) slide(d i64) {
-    let first = min(max(i64((v.pages[v.at].top - Pad) / v.lineH), 0), v.pages[v.at].ed.Doc.Lines() - 1)
+    let first = min(max(i64((v.pages[v.at].top - ui.Pad) / v.lineH), 0), v.pages[v.at].ed.Doc.Lines() - 1)
     let last = min(first + i64(v.room() / v.lineH) + 2, v.pages[v.at].ed.Doc.Lines())
     let mut cols = 0
     for i in first..last {
@@ -201,12 +146,12 @@ func (v mut View) slide(d i64) {
             cols = max(cols, edit.Width(v.pages[v.at].ed.Doc.Get(from, to)))
         }
     }
-    let most = max(f64(cols + 1) * v.cell - (v.w - v.left() - Pad * 2.0), 0.0)
+    let most = max(f64(cols + 1) * v.cell - (v.w - v.left() - ui.Pad * 2.0), 0.0)
     v.pages[v.at].over = max(min(v.pages[v.at].over + f64(d) * v.cell * 6.0, most), 0.0)
 }
 
 func (v View) end() f64 {
-    return max(f64(v.pages[v.at].ed.Doc.Lines()) * v.lineH + 2.0 * Pad - v.room(), 0.0)
+    return max(f64(v.pages[v.at].ed.Doc.Lines()) * v.lineH + 2.0 * ui.Pad - v.room(), 0.0)
 }
 
 // move brings top closer to goal after dt seconds, and reports whether it
@@ -246,14 +191,18 @@ func (v mut View) look(last i64) bool {
 }
 
 // colored draws a line of Honk.
-func (v mut View) colored(line []u8, i i64, x f64, y f64, w f64, out mut gpu.Gpu) {
+func (v mut View) colored(line []u8, i i64, x f64, y f64, w f64, u mut ui.Ui) {
     let mut state = syntax.Code
     if i < len(v.pages[v.at].states) {
         state = v.pages[v.at].states[i]
     }
     truncate(mut v.spans, 0)
     let _ = syntax.Line(line, state, mut v.spans)
-    v.text(line, x, y, w, Ink, mut out)
+    let mut paint []ui.Span
+    for s in v.spans {
+        append(mut paint, ui.Span{ From: s.From, To: s.To, Color: colorOf(s.Kind) })
+    }
+    u.Colored(line, x, y, w, ui.Ink, paint)
 }
 
 func colorOf(k syntax.Kind) u32 {
@@ -277,82 +226,42 @@ func colorOf(k syntax.Kind) u32 {
             return Call
         }
         else {
-            return Ink
+            return ui.Ink
         }
     }
-}
-
-// text draws b at x, y up to the pixel w, the pieces in v.spans in their
-// colors and the rest in color.
-func (v mut View) text(b []u8, x f64, y f64, w f64, color u32, out mut gpu.Gpu) {
-    let mut span = 0
-    let baseline = f32(math.Floor(y + v.base + 0.5))
-    let mut col = 0
-    let mut i = 0
-    for i < len(b) {
-        let mut r = rune(b[i])
-        let mut n = 1
-        if b[i] >= 128 {
-            r, n = utf8.DecodeRune(b[i:])
-        }
-        i += n
-        if r == '\t' {
-            col = (col / 4 + 1) * 4
-            continue
-        }
-        let at = x + f64(col) * v.cell
-        if at > w {
-            return
-        }
-        col++
-        if r == ' ' || at < -v.cell {
-            continue
-        }
-        for span < len(v.spans) && v.spans[span].To < i {
-            span++
-        }
-        let mut ink = color
-        if span < len(v.spans) && v.spans[span].From < i {
-            ink = colorOf(v.spans[span].Kind)
-        }
-        let s = v.glyphs.slot(r, mut out)
-        if s.w > 0.0 {
-            append(mut v.quads, gpu.Quad{ X: f32(math.Floor(at + 0.5)) + s.left, Y: baseline - s.top, W: s.w, H: s.h, U: s.u, V: s.v, Color: ink })
-        }
-    }
-}
-
-func (v mut View) box(x f64, y f64, w f64, h f64, color u32) {
-    append(mut v.quads, gpu.Quad{ X: f32(x), Y: f32(y), W: f32(w), H: f32(h), U: -1.0, Color: color })
 }
 
 // build lists what to draw in the window. It is false when the colors are
 // not all found yet.
-func (v mut View) build(out mut gpu.Gpu) bool {
+func (v mut View) build(u mut ui.Ui) bool {
     let w = v.w
     let h = v.room()
-    let shift = v.y0() + Pad - v.pages[v.at].top
+    let shift = v.y0() + ui.Pad - v.pages[v.at].top
     let x0 = v.x0()
-    truncate(mut v.quads, 0)
     let lines = v.pages[v.at].ed.Doc.Lines()
     let digits = len(str(lines))
     let edge = v.left()
     let left = edge - v.pages[v.at].over
-    let first = max(i64((v.pages[v.at].top - Pad) / v.lineH), 0)
+    let first = max(i64((v.pages[v.at].top - ui.Pad) / v.lineH), 0)
     let last = min(first + i64(h / v.lineH) + 2, lines)
     let whole = !v.pages[v.at].honk || v.look(last)
     let starts = v.pages[v.at].ed.Doc.Starts(first, last)
     let from = starts[0]
     let to = starts[last - first]
     let sels = clone(v.pages[v.at].ed.Sels)
+    let area = ui.Rect{ X: x0, Y: v.y0(), W: w - x0, H: h }
+    u.Area("text", -1, area)
+    u.Clip(area)
     // under the text: the carets' lines, then what is selected
     for s in sels {
         if s.Head < from || s.Head > to || s.Anchor != s.Head {
             continue
         }
         let line = v.pages[v.at].ed.Doc.LineOf(s.Head)
-        v.box(x0, math.Floor(f64(line) * v.lineH + shift), w - x0, v.lineH, Now)
+        u.Box(x0, math.Floor(f64(line) * v.lineH + shift), w - x0, v.lineH, ui.Now)
     }
+    u.Unclip()
+    u.Clip(ui.Rect{ X: edge - ui.Pad / 2.0, Y: area.Y, W: w - edge + ui.Pad / 2.0, H: h })
     for s in sels {
         if s.Anchor == s.Head || s.To() < from || s.From() > to {
             continue
@@ -365,7 +274,7 @@ func (v mut View) build(out mut gpu.Gpu) bool {
             if s.To() > end {
                 b++ // the line's end is selected too
             }
-            v.box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, Mark)
+            u.Box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, ui.Mark)
         }
     }
     let most = i64((w + v.pages[v.at].over) / v.cell) * 4 + 16 // a character is at most 4 bytes
@@ -374,60 +283,54 @@ func (v mut View) build(out mut gpu.Gpu) bool {
         let mut line = v.pages[v.at].ed.Doc.Get(starts[i - first], min(starts[i - first + 1], starts[i - first] + most))
         line = bytes.TrimRight(line, "\r\n")
         if v.pages[v.at].honk {
-            v.colored(line, i, left, y, w, mut out)
+            v.colored(line, i, left, y, w, mut u)
         } else {
-            v.text(line, left, y, w, Ink, mut out)
+            u.Text(line, left, y, w, ui.Ink)
         }
     }
     for s in sels {
         if s.Head >= from && s.Head <= to {
             let x = left + f64(v.pages[v.at].ed.Column(s.Head)) * v.cell
-            v.box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, Caret)
+            u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, ui.Caret)
         }
     }
-    v.underline(left, first, last, shift)
-    // the line numbers, over what is scrolled under them
-    if v.pages[v.at].over > 0.0 {
-        v.box(x0, v.y0(), edge - x0 - Pad / 2.0, v.h, Back)
-    }
-    truncate(mut v.spans, 0)
+    v.underline(left, first, last, shift, mut u)
+    u.Unclip()
+    u.Clip(area)
     for i in first..last {
         let num = str(i + 1)
-        v.text([]u8(num), x0 + Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, v.inkOf(i), mut out)
+        u.Text([]u8(num), x0 + ui.Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, v.inkOf(i))
     }
-    let end = v.end()
-    if end > 0.0 {
-        let size = max(h * h / (end + h), 32.0)
-        v.box(w - 9.0, v.y0() + (h - size) * v.pages[v.at].top / end, 7.0, size, Bar)
+    u.Scrollbar(area, v.end() + h, v.pages[v.at].top)
+    u.Unclip()
+    if v.prompt == "" {
+        v.offer(left, shift, mut u)
     }
-    v.offer(left, shift, mut out)
-    v.tabs(mut out)
+    v.tabs(mut u)
     if v.folder {
-        v.sidebar(mut out)
+        v.sidebar(mut u)
     }
-    if v.asking && v.prompt == GoTo {
-        v.chooser(mut out)
-        return whole
-    }
-    let mut note = clone(v.note)
-    let mut ink = Caret
-    if note == "" && !v.asking {
-        note, ink = v.wrong()
-    }
-    if v.asking || note != "" {
-        let y = v.h - v.lineH - 10.0
-        v.box(0.0, y, w, v.lineH + 10.0, Now)
-        truncate(mut v.spans, 0)
-        if !v.asking {
-            v.text([]u8(note), Pad, y + 5.0, w, ink, mut out)
-            return whole
-        }
-        let mut ask = v.prompt + v.query
+    if v.prompt == GoTo {
+        v.chooser(mut u)
+    } else if v.prompt != "" {
+        let mut r = u.Window()
+        let bar = r.Bottom(v.lineH + 10.0)
+        u.Area("bar", -1, bar)
+        u.Fill(bar, ui.Now)
+        u.Field("field", ui.Rect{ X: ui.Pad, Y: bar.Y + 5.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
         if v.lost {
-            ask += "   (not found)"
+            u.Text([]u8("not found"), w - 11.0 * v.cell, bar.Y + 5.0, w, Wrong)
         }
-        v.text([]u8(ask), Pad, y + 5.0, w, Ink, mut out)
-        v.box(Pad + f64(edit.Width([]u8(v.prompt + v.query))) * v.cell, y + 5.0, 2.0, v.lineH, Caret)
+    } else {
+        let mut note = clone(v.note)
+        let mut ink = ui.Caret
+        if note == "" {
+            note, ink = v.wrong()
+        }
+        if note != "" {
+            u.Box(0.0, v.h - v.lineH - 10.0, w, v.lineH + 10.0, ui.Now)
+            u.Text([]u8(note), ui.Pad, v.h - v.lineH - 5.0, w, ink)
+        }
     }
     return whole
 }
@@ -448,14 +351,14 @@ func colorFor(p problems.Problem) u32 {
     if p.Error {
         return Wrong
     }
-    return Caret
+    return ui.Caret
 }
 
 // inkOf is the color of a line's number.
 func (v View) inkOf(line i64) u32 {
     let i = v.marked(line)
     if i < 0 {
-        return Faint
+        return ui.Faint
     }
     return colorFor(v.pages[v.at].marks[i])
 }
@@ -465,14 +368,14 @@ func (v View) wrong() (string, u32) {
     let line = v.pages[v.at].ed.Doc.LineOf(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)
     let i = v.marked(line)
     if i < 0 {
-        return "", Ink
+        return "", ui.Ink
     }
     let first, _, _ = strings.Cut(v.pages[v.at].marks[i].Message, "\n")
     return clone(first), colorFor(v.pages[v.at].marks[i])
 }
 
 // underline draws a line under what is wrong.
-func (v mut View) underline(left f64, first i64, last i64, shift f64) {
+func (v mut View) underline(left f64, first i64, last i64, shift f64, u mut ui.Ui) {
     // shortcut: until honk's next answer the marks stay where they were, not
     // moving with what is typed above them
     for m in clone(v.pages[v.at].marks) {
@@ -488,7 +391,7 @@ func (v mut View) underline(left f64, first i64, last i64, shift f64) {
                 to = edit.Width(b[:wordEnd(b, m.Col)]) // honk marks where a word starts
             }
         }
-        v.box(left + f64(from) * v.cell, math.Floor(f64(m.Line + 1) * v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m))
+        u.Box(left + f64(from) * v.cell, math.Floor(f64(m.Line + 1) * v.lineH + shift) - 3.0, f64(max(to - from, 1)) * v.cell, 2.0, colorFor(m))
     }
 }
 
@@ -545,16 +448,6 @@ func wordEnd(b []u8, units i64) i64 {
     return i
 }
 
-// foundAt is the file of Ctrl+P's list at a pixel, -1 for none.
-func (v View) foundAt(x i64, y i64) i64 {
-    let w = min(v.w - 2.0 * Pad, 640.0)
-    let i = i64(math.Floor((f64(y) - 8.0) / (v.lineH + 4.0))) - 1
-    if math.Abs(f64(x) - v.w / 2.0) > w / 2.0 || i < 0 || i >= len(v.found) {
-        return -1
-    }
-    return i
-}
-
 // word is the last caret's word up to it, and where it starts.
 func (v View) word() (string, i64) {
     let sels = clone(v.pages[v.at].ed.Sels)
@@ -595,73 +488,9 @@ func (v View) fitting() []problems.Item {
     return out
 }
 
-// offer draws the items under the caret, or over it where there is no room.
-func (v mut View) offer(left f64, shift f64, out mut gpu.Gpu) {
-    let items = v.fitting()
-    if len(items) == 0 || v.asking {
-        return
-    }
-    let mut cols = 0
-    let mut names = 0
-    for i in items {
-        names = max(names, edit.Width([]u8(i.Label)))
-        cols = max(cols, min(edit.Width([]u8(i.Detail)), 50))
-    }
-    let w = f64(names + cols + 4) * v.cell
-    let tall = f64(len(items)) * v.lineH + 4.0
-    let x = max(min(left + f64(v.pages[v.at].ed.Column(v.start)) * v.cell - v.cell, v.w - w - 4.0), 0.0)
-    let line = math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(v.start)) * v.lineH + shift)
-    let mut y = line + v.lineH + 2.0
-    if y + tall > v.h {
-        y = line - tall - 2.0
-    }
-    v.box(x - 1.0, y - 1.0, w + 2.0, tall + 2.0, Faint)
-    v.box(x, y, w, tall, Side)
-    truncate(mut v.spans, 0)
-    for k, i in items {
-        let at = y + 2.0 + f64(k) * v.lineH
-        if k == v.item {
-            v.box(x, at, w, v.lineH, Mark)
-        }
-        v.text([]u8(i.Label), x + v.cell, at, x + w - v.cell, Ink, mut out)
-        v.text([]u8(i.Detail), x + f64(names + 3) * v.cell, at, x + w - 2.0 * v.cell, Faint, mut out)
-    }
-}
-
-// chooser draws the files Ctrl+P found.
-func (v mut View) chooser(out mut gpu.Gpu) {
-    let w = min(v.w - 2.0 * Pad, 640.0)
-    let x = math.Floor((v.w - w) / 2.0)
-    let tall = v.lineH + 4.0
-    v.box(x - 1.0, 0.0, w + 2.0, tall * f64(len(v.found) + 1) + 13.0, Faint)
-    v.box(x, 0.0, w, tall * f64(len(v.found) + 1) + 12.0, Side)
-    v.box(x, 0.0, w, tall + 4.0, Now)
-    truncate(mut v.spans, 0)
-    let mut ask = v.prompt + v.query
-    if len(v.found) == 0 {
-        ask += "   (no file)"
-    }
-    v.text([]u8(ask), x + Pad, 4.0, x + w - Pad - v.cell, Ink, mut out)
-    v.box(x + Pad + f64(edit.Width([]u8(v.prompt + v.query))) * v.cell, 4.0, 2.0, v.lineH, Caret)
-    for i in 0..len(v.found) {
-        let y = tall * f64(i + 1) + 8.0
-        if i == v.pick {
-            v.box(x, y, w, tall, Mark)
-        }
-        let path = clone(v.found[i])
-        let name = filepath.Base(path)
-        v.text([]u8(name), x + Pad, y + 2.0, x + w - Pad - v.cell, Ink, mut out)
-        let mut dir = filepath.Dir(path)
-        if dir == "." {
-            dir = ""
-        }
-        v.text([]u8(dir), x + Pad + f64(edit.Width([]u8(name)) + 2) * v.cell, y + 2.0, x + w - Pad - v.cell, Faint, mut out)
-    }
-}
-
 // tabWidth is the width of a page's tab.
 func (v View) tabWidth(p Page) f64 {
-    return f64(min(edit.Width([]u8(p.title())), 30) + 3) * v.cell + Pad
+    return f64(min(edit.Width([]u8(p.title())), 30) + 3) * v.cell + ui.Pad
 }
 
 // tabStart is where the first tab starts: moved left when the shown one would
@@ -674,56 +503,42 @@ func (v View) tabStart() f64 {
     return v.x0() - max(end - v.w, 0.0)
 }
 
-// tabAt is the tab at a pixel, -1 for none, and whether it is its closing
-// sign.
-func (v View) tabAt(x i64) (i64, bool) {
-    let mut at = v.tabStart()
-    for i, p in v.pages {
-        let w = v.tabWidth(p)
-        if f64(x) >= at && f64(x) < at + w {
-            return i, f64(x) >= at + w - 2.0 * v.cell - 2.0
-        }
-        at += w
-    }
-    return -1, false
-}
-
-func (v mut View) tabs(out mut gpu.Gpu) {
-    let tall = v.y0()
-    v.box(v.x0(), 0.0, v.w - v.x0(), tall, Side)
+// tabs draws the tabs: "tab" is one, "close" its closing sign.
+func (v View) tabs(u mut ui.Ui) {
+    let bar = ui.Rect{ X: v.x0(), W: v.w - v.x0(), H: v.y0() }
+    u.Clip(bar)
+    u.Fill(bar, ui.Side)
     let mut x = v.tabStart()
     for i in 0..len(v.pages) {
-        let w = v.tabWidth(v.pages[i])
-        let mut ink = Faint
+        let r = ui.Rect{ X: x, W: v.tabWidth(v.pages[i]), H: bar.H }
+        let mut ink = ui.Faint
         if i == v.at {
-            v.box(x, 0.0, w - 1.0, tall, Back)
-            ink = Ink
+            u.Box(r.X, r.Y, r.W - 1.0, r.H, ui.Back)
+            ink = ui.Ink
         }
-        let title = []u8(v.pages[i].title())
         let mut sign = "×"
         if v.pages[i].ed.Changed() {
             sign = "•"
         }
-        truncate(mut v.spans, 0)
-        v.text(title, x + Pad, 6.0, min(x + w - 3.0 * v.cell, v.w), ink, mut out)
-        v.text([]u8(sign), x + w - 1.6 * v.cell, 6.0, v.w, Faint, mut out)
-        x += w
+        u.Text([]u8(v.pages[i].title()), x + ui.Pad, 6.0, x + r.W - 3.0 * v.cell, ink)
+        u.Text([]u8(sign), x + r.W - 1.6 * v.cell, 6.0, v.w, ui.Faint)
+        u.Area("tab", i, r)
+        u.Area("close", i, ui.Rect{ X: x + r.W - 2.0 * v.cell - 2.0, W: 2.0 * v.cell + 2.0, H: r.H })
+        x += r.W
     }
+    u.Unclip()
 }
 
-func (v mut View) sidebar(out mut gpu.Gpu) {
-    let w = v.x0()
-    v.box(0.0, 0.0, w, v.h, Side)
-    truncate(mut v.spans, 0)
-    let first = i64(v.side / v.lineH)
-    for i in first..min(first + i64(v.h / v.lineH) + 2, len(v.tree.Entries)) {
-        let y = f64(i) * v.lineH + 6.0 - v.side
+// sidebar draws the folder: "tree".
+func (v mut View) sidebar(u mut ui.Ui) {
+    let r = ui.Rect{ W: v.x0(), H: v.h }
+    u.Fill(r, ui.Side)
+    let l = u.List("tree", ui.Rect{ Y: 6.0, W: r.W, H: max(r.H - 6.0, 0.0) }, len(v.tree.Entries), v.lineH, mut v.side)
+    for i in l.First..l.Last {
         let e = clone(v.tree.Entries[i])
-        if e.Path == v.pages[v.at].file {
-            v.box(0.0, math.Floor(y), w, v.lineH, Mark)
-        }
+        let row = u.Row(l, i, e.Path == v.pages[v.at].file)
         let mut name = "  " + e.Name
-        let mut ink = Ink
+        let mut ink = ui.Ink
         if e.Dir {
             ink = Type
             name = "+ " + e.Name
@@ -731,15 +546,71 @@ func (v mut View) sidebar(out mut gpu.Gpu) {
                 name = "- " + e.Name
             }
         }
-        v.text([]u8(name), Pad + f64(e.Depth) * v.cell * 1.5, y, w - v.cell * 1.5, ink, mut out)
+        u.Text([]u8(name), ui.Pad + f64(e.Depth) * v.cell * 1.5, row.Y, row.W - v.cell * 1.5, ink)
     }
+    u.EndList(l)
 }
 
-// entryAt is the sidebar's line at a pixel, -1 for none.
-func (v View) entryAt(y i64) i64 {
-    let i = i64((f64(y) - 6.0 + v.side) / v.lineH)
-    if y < 6 || i >= len(v.tree.Entries) {
-        return -1
+// chooser draws the files Ctrl+P found: "found".
+func (v mut View) chooser(u mut ui.Ui) {
+    let w = min(v.w - 2.0 * ui.Pad, 640.0)
+    let tall = v.lineH + 4.0
+    let mut r = ui.Rect{ X: math.Floor((v.w - w) / 2.0), W: w, H: min(tall * 13.0 + 8.0, v.h) }
+    r.H = min(r.H, tall * f64(max(len(v.found), 1) + 1) + 8.0)
+    u.Panel("chooser", r)
+    let head = r.Top(tall + 4.0)
+    u.Fill(head, ui.Now)
+    u.Field("field", ui.Rect{ X: head.X + ui.Pad, Y: 4.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
+    if len(v.found) == 0 {
+        u.Text([]u8("no file"), r.X + ui.Pad, r.Y + 2.0, r.X + w, ui.Faint)
+        return
     }
-    return i
+    ui.Follow(v.pick, tall, r.H, mut v.foundAt)
+    let l = u.List("found", r, len(v.found), tall, mut v.foundAt)
+    for i in l.First..l.Last {
+        let row = u.Row(l, i, i == v.pick)
+        let path = clone(v.found[i])
+        let name = filepath.Base(path)
+        let mut dir = filepath.Dir(path)
+        if dir == "." {
+            dir = ""
+        }
+        u.Text([]u8(name), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
+        u.Text([]u8(dir), row.X + ui.Pad + f64(edit.Width([]u8(name)) + 2) * v.cell, row.Y + 2.0, row.X + w - ui.Pad, ui.Faint)
+    }
+    u.EndList(l)
+}
+
+// offer draws the items under the caret, or over it where there is no room:
+// "offer".
+func (v View) offer(left f64, shift f64, u mut ui.Ui) {
+    let items = v.fitting()
+    if len(items) == 0 {
+        return
+    }
+    let mut cols = 0
+    let mut names = 0
+    for i in items {
+        names = max(names, edit.Width([]u8(i.Label)))
+        cols = max(cols, min(edit.Width([]u8(i.Detail)), 50))
+    }
+    let w = f64(names + cols + 4) * v.cell
+    let tall = f64(len(items)) * v.lineH
+    let x = max(min(left + f64(v.pages[v.at].ed.Column(v.start) - 1) * v.cell, v.w - w - 4.0), 0.0)
+    let line = math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(v.start)) * v.lineH + shift)
+    let mut y = line + v.lineH + 2.0
+    if y + tall > v.h {
+        y = line - tall - 2.0
+    }
+    let r = ui.Rect{ X: x, Y: y, W: w, H: tall }
+    u.Fill(r.Inset(-1.0), ui.Faint)
+    u.Fill(r, ui.Side)
+    let mut at = 0.0
+    let l = u.List("offer", r, len(items), v.lineH, mut at)
+    for k, i in items {
+        let row = u.Row(l, k, k == v.item)
+        u.Text([]u8(i.Label), x + v.cell, row.Y, x + w, ui.Ink)
+        u.Text([]u8(i.Detail), x + f64(names + 3) * v.cell, row.Y, x + w - v.cell, ui.Faint)
+    }
+    u.EndList(l)
 }

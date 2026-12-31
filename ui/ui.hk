@@ -1,0 +1,403 @@
+// Package ui draws a window's parts and finds what was clicked. A program
+// draws every picture anew from its own state; ui keeps no copy of it:
+//
+//     u.Begin()
+//     let l = u.List("files", r, len(files), u.LineH, mut scroll)
+//     for i in l.First..l.Last {
+//         let row = u.Row(l, i, i == chosen)
+//         u.Text([]u8(files[i]), row.X, row.Y, row.X + row.W, Ink)
+//     }
+//     u.EndList(l)
+//     let same, ?err = u.End()
+//
+// and when the button goes down, u.At(x, y) is the row that was drawn there.
+module ui
+
+import "edit"
+import "errors"
+import "font"
+import "gpu"
+import "math"
+import "os"
+import "os/exec"
+import "strings"
+import "thread"
+import "unicode/utf8"
+import "x11"
+
+// the colors, 0xAABBGGRR
+let Back u32 = 0xff221b17
+let Side u32 = 0xff1d1713
+let Now u32 = 0xff2a221d
+let Ink u32 = 0xffd4c8c0
+let Faint u32 = 0xff6e5f56
+let Mark u32 = 0xff5a4028
+let Caret u32 = 0xff66b8f0
+let Bar u32 = 0x60a09088
+
+let FontSize = 15.0
+let Pad = 12.0
+
+// Rect is a part of the window, in pixels.
+struct Rect {
+    X f64
+    Y f64
+    W f64
+    H f64
+}
+
+func (r Rect) Has(x f64, y f64) bool {
+    return x >= r.X && x < r.X + r.W && y >= r.Y && y < r.Y + r.H
+}
+
+// Top cuts a strip off the top of r and gives it; r is what is left.
+func (r mut Rect) Top(h f64) Rect {
+    let cut = min(h, r.H)
+    let out = Rect{ X: r.X, Y: r.Y, W: r.W, H: cut }
+    r.Y += cut
+    r.H -= cut
+    return out
+}
+
+// Bottom cuts a strip off the bottom.
+func (r mut Rect) Bottom(h f64) Rect {
+    r.H -= min(h, r.H)
+    return Rect{ X: r.X, Y: r.Y + r.H, W: r.W, H: h }
+}
+
+// Left cuts a strip off the left side.
+func (r mut Rect) Left(w f64) Rect {
+    let cut = min(w, r.W)
+    let out = Rect{ X: r.X, Y: r.Y, W: cut, H: r.H }
+    r.X += cut
+    r.W -= cut
+    return out
+}
+
+// Inset is r without a border of by pixels.
+func (r Rect) Inset(by f64) Rect {
+    return Rect{ X: r.X + by, Y: r.Y + by, W: max(r.W - 2.0 * by, 0.0), H: max(r.H - 2.0 * by, 0.0) }
+}
+
+// And is the part r and o share.
+func (r Rect) And(o Rect) Rect {
+    let x = max(r.X, o.X)
+    let y = max(r.Y, o.Y)
+    return Rect{ X: x, Y: y, W: max(min(r.X + r.W, o.X + o.W) - x, 0.0), H: max(min(r.Y + r.H, o.Y + o.H) - y, 0.0) }
+}
+
+// Area is a part that can be clicked: a row of a list, or with Row -1 the
+// part itself.
+struct Area {
+    Id   string
+    Row  i64
+    Rect Rect
+}
+
+// Span is a piece of a text in a color of its own.
+struct Span {
+    From  i64
+    To    i64
+    Color u32
+}
+
+// slot is where a glyph is in the sheet, and how it is placed.
+struct slot {
+    u    f32
+    v    f32
+    w    f32
+    h    f32
+    left f32
+    top  f32
+}
+
+// Ui is a window and what is drawn in it.
+struct Ui {
+    Win    x11.Window
+    W      f64 // the window's size
+    H      f64
+    LineH  f64
+    Cell   f64 // a character's width
+    base   f64 // from a line's top to its baseline
+    gpu    gpu.Gpu
+    font   font.Font
+    slots  map[rune]slot
+    x      i64 // the next free place in the sheet
+    y      i64
+    row    i64 // the height of the row being filled
+    quads  []gpu.Quad
+    clips  []Rect
+    areas  []Area
+    resize bool
+}
+
+struct loaded {
+    font font.Font
+    err  error
+}
+
+func fontFile() ([]u8, error) {
+    let named = os.Getenv("GOOSEDIT_FONT")
+    if named != "" {
+        return os.ReadFile(named)
+    }
+    // shortcut: asks fontconfig's program, until there is a font of our own
+    let out, ?err = exec.Command("fc-match", "-f", "%{file}", "monospace:fontformat=TrueType").Output()
+    let name, ?serr = string(out)
+    return os.ReadFile(strings.TrimSpace(name))
+}
+
+func loadFont(to chan loaded) {
+    let data, err = fontFile()
+    if err != error.No {
+        send(to, loaded{ err: err })
+        return
+    }
+    let f, perr = font.Parse(data)
+    send(to, loaded{ font: f, err: perr })
+}
+
+// Open opens a window of w x h pixels. For tests (check) it does not take the
+// keyboard, and Vulkan's use is checked.
+func Open(title string, w i64, h i64, check bool) (Ui, error) {
+    // the font is looked for while the GPU starts: each takes a while
+    let fonts = make(chan loaded, 1)
+    thread.Spawn(loadFont(fonts))
+    let win, ?werr = x11.Open(title, w, h, check)
+    let conn, id = win.Handles()
+    let out, ?gerr = gpu.Open(conn, id, w, h, check)
+    let mut got, _ = recv(fonts)
+    if got.err != error.No {
+        return Ui{}, errors.Wrap(got.err, "the font")
+    }
+    let f = take(mut got.font)
+    let scale = FontSize / f64(f.Units)
+    let asc = f64(f.Ascent) * scale
+    let tall = asc - f64(f.Descent - f.LineGap) * scale
+    let cell = f64(f.Advance(f.Index('0'))) * scale
+    let lineH = math.Ceil(tall * 1.15)
+    return Ui{ Win: win, W: f64(w), H: f64(h), LineH: lineH, Cell: cell, base: (lineH - tall) / 2.0 + asc, gpu: out, font: f }, error.No
+}
+
+// Resized tells the size the window has now.
+func (u mut Ui) Resized(w i64, h i64) {
+    if w != u.gpu.W || h != u.gpu.H {
+        u.gpu.W = w
+        u.gpu.H = h
+        u.resize = true
+    }
+}
+
+// Window is all of the window.
+func (u Ui) Window() Rect {
+    return Rect{ W: u.W, H: u.H }
+}
+
+// Begin starts a new picture.
+func (u mut Ui) Begin() error {
+    if u.resize {
+        let ?err = u.gpu.Resize(u.gpu.W, u.gpu.H)
+        u.resize = false
+    }
+    u.W = f64(u.gpu.W)
+    u.H = f64(u.gpu.H)
+    truncate(mut u.quads, 0)
+    truncate(mut u.clips, 0)
+    truncate(mut u.areas, 0)
+    return error.No
+}
+
+// End shows the picture. It is false when the window changed meanwhile, and
+// another is needed.
+func (u mut Ui) End() (bool, error) {
+    let same, ?err = u.gpu.Draw(mut u.quads, Back)
+    u.resize = !same
+    return same, error.No
+}
+
+// Pieces is how many pieces the picture has, for measuring.
+func (u Ui) Pieces() i64 {
+    return len(u.quads)
+}
+
+// Clip lets only the part r be drawn in, and clicked, until Unclip.
+func (u mut Ui) Clip(r Rect) {
+    let c = u.clip().And(r)
+    append(mut u.clips, c)
+}
+
+func (u mut Ui) Unclip() {
+    truncate(mut u.clips, len(u.clips) - 1)
+}
+
+func (u Ui) clip() Rect {
+    if len(u.clips) == 0 {
+        return u.Window()
+    }
+    return u.clips[len(u.clips) - 1]
+}
+
+// Box fills a rectangle.
+func (u mut Ui) Box(x f64, y f64, w f64, h f64, color u32) {
+    let r = u.clip().And(Rect{ X: x, Y: y, W: w, H: h })
+    if r.W > 0.0 && r.H > 0.0 {
+        append(mut u.quads, gpu.Quad{ X: f32(r.X), Y: f32(r.Y), W: f32(r.W), H: f32(r.H), U: -1.0, Color: color })
+    }
+}
+
+func (u mut Ui) Fill(r Rect, color u32) {
+    u.Box(r.X, r.Y, r.W, r.H, color)
+}
+
+func (u mut Ui) glyph(r rune) slot {
+    let s, found = u.slots.get(r)
+    if found {
+        return s
+    }
+    let d = u.font.Draw(u.font.Index(r), FontSize)
+    if u.x + d.W > gpu.SheetSize {
+        u.x = 0
+        u.y += u.row + 1
+        u.row = 0
+    }
+    let mut made slot
+    // shortcut: once the sheet is full new glyphs stay blank, when a text uses thousands of signs
+    if d.W > 0 && u.y + d.H <= gpu.SheetSize {
+        u.gpu.Paint(u.x, u.y, d.W, d.H, d.Pix)
+        made = slot{ u: f32(u.x), v: f32(u.y), w: f32(d.W), h: f32(d.H), left: f32(d.Left), top: f32(d.Top) }
+        u.x += d.W + 1
+        u.row = max(u.row, d.H)
+    }
+    u.slots.set(r, made)
+    return made
+}
+
+// Text draws a line of text at x, y, not past the pixel to.
+func (u mut Ui) Text(b []u8, x f64, y f64, to f64, color u32) {
+    let none []Span
+    u.Colored(b, x, y, to, color, none)
+}
+
+// Colored draws a line, the pieces in spans in their colors.
+func (u mut Ui) Colored(b []u8, x f64, y f64, to f64, color u32, spans []Span) {
+    let c = u.clip().And(Rect{ X: -1.0e6, Y: y, W: 1.0e6 + to, H: u.LineH + 4.0 })
+    if c.W <= 0.0 || c.H <= 0.0 {
+        return
+    }
+    let baseline = f32(math.Floor(y + u.base + 0.5))
+    let mut span = 0
+    let mut col = 0
+    let mut i = 0
+    for i < len(b) {
+        let mut r = rune(b[i])
+        let mut n = 1
+        if b[i] >= 128 {
+            r, n = utf8.DecodeRune(b[i:])
+        }
+        i += n
+        if r == '\t' {
+            col = (col / 4 + 1) * 4
+            continue
+        }
+        let at = x + f64(col) * u.Cell
+        if at > c.X + c.W {
+            return
+        }
+        col++
+        if r == ' ' || at < c.X - 2.0 * u.Cell {
+            continue
+        }
+        for span < len(spans) && spans[span].To < i {
+            span++
+        }
+        let mut ink = color
+        if span < len(spans) && spans[span].From < i {
+            ink = spans[span].Color
+        }
+        let s = u.glyph(r)
+        let whole = Rect{ X: f64(f32(math.Floor(at + 0.5)) + s.left), Y: f64(baseline - s.top), W: f64(s.w), H: f64(s.h) }
+        let seen = u.clip().And(whole)
+        if seen.W > 0.0 && seen.H > 0.0 {
+            append(mut u.quads, gpu.Quad{ X: f32(seen.X), Y: f32(seen.Y), W: f32(seen.W), H: f32(seen.H), U: s.u + f32(seen.X - whole.X), V: s.v + f32(seen.Y - whole.Y), Color: ink })
+        }
+    }
+}
+
+// Panel starts a part drawn over the others: a click outside of it finds the
+// id with Row -2.
+func (u mut Ui) Panel(id string, r Rect) {
+    u.Area(id, -2, u.Window())
+    u.Fill(r.Inset(-1.0), Faint)
+    u.Fill(r, Side)
+    u.Area(id, -1, r)
+}
+
+// Area lets r be clicked, over what is under it.
+func (u mut Ui) Area(id string, row i64, r Rect) {
+    append(mut u.areas, Area{ Id: id, Row: row, Rect: u.clip().And(r) })
+}
+
+// At is what was drawn last at a pixel; its Id is "" for nothing.
+func (u Ui) At(x f64, y f64) Area {
+    for k in 0..len(u.areas) {
+        let a = clone(u.areas[len(u.areas) - 1 - k])
+        if a.Rect.Has(x, y) {
+            return a
+        }
+    }
+    return Area{}
+}
+
+// List is a list being drawn.
+struct List {
+    Id    string
+    Rect  Rect
+    Count i64
+    Tall  f64 // of a row
+    First i64 // the rows to draw
+    Last  i64
+    at    f64
+}
+
+// List starts a list of count rows in r, at pixels down.
+func (u mut Ui) List(id string, r Rect, count i64, tall f64, at mut f64) List {
+    at = max(min(at, f64(count) * tall - r.H), 0.0)
+    u.Area(id, -1, r)
+    u.Clip(r)
+    let first = i64(at / tall)
+    return List{ Id: id, Rect: r, Count: count, Tall: tall, First: first, Last: min(first + i64(r.H / tall) + 2, count), at: at }
+}
+
+// Row is where row i goes.
+func (u mut Ui) Row(l List, i i64, chosen bool) Rect {
+    let r = Rect{ X: l.Rect.X, Y: math.Floor(l.Rect.Y + f64(i) * l.Tall - l.at), W: l.Rect.W, H: l.Tall }
+    if chosen {
+        u.Fill(r, Mark)
+    }
+    u.Area(l.Id, i, r)
+    return r
+}
+
+func (u mut Ui) EndList(l List) {
+    u.Scrollbar(l.Rect, f64(l.Count) * l.Tall, l.at)
+    u.Unclip()
+}
+
+// Scrollbar shows which part of something all pixels high is seen in r.
+func (u mut Ui) Scrollbar(r Rect, all f64, at f64) {
+    if all > r.H {
+        let size = min(max(r.H * r.H / all, 32.0), r.H)
+        u.Box(r.X + r.W - 9.0, r.Y + (r.H - size) * at / (all - r.H), 7.0, size, Bar)
+    }
+}
+
+// Follow changes at, how far a list h pixels high is scrolled, for row i to be
+// seen.
+func Follow(i i64, tall f64, h f64, at mut f64) {
+    at = max(min(at, f64(i) * tall), f64(i + 1) * tall - h)
+}
+
+// Field is a line of text to write in.
+struct Field {
+    Ed edit.Editor
+}

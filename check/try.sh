@@ -1,0 +1,53 @@
+#!/bin/bash
+# try.sh: uses ./goosedit with keys and clicks, in a folder of its own and
+# without taking the keyboard, and looks at the files it saves. GOOSEDIT_HONK
+# is the compiler. Needs an X display.
+cd "$(dirname "$0")/.." || exit 1
+W=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-try.XXXX"); P=$W/p; mkdir -p "$P/sub"
+export XDG_STATE_HOME=$W/state GOOSEDIT_CHECK=1
+fail=0; Q=
+is() { # what, file, text
+  if [ "$(cat "$2")" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $(head -c 300 "$2")"; fail=1; fi
+}
+start() { ./goosedit "$@" >> "$W/log" 2>&1 & Q=$!; sleep 1.2; }
+keys() { python3 check/keys.py "$P" "$@" 2>/dev/null || python3 check/keys.py goosedit "$@"; }
+ends() { keys "$@" wait:0.4; if kill -0 $Q 2>/dev/null; then echo "FAIL $1: still runs"; fail=1; kill $Q; fi; wait $Q 2>/dev/null; }
+
+printf 'one two\nthree\n' > "$P/a.txt"; printf 'bee\n' > "$P/sub/b.txt"
+start "$P"
+# rows of 24 pixels from 6 on: the folder, sub, a.txt
+keys click:60,65 up wait:0.3 click:300,58 up click:300,58 up type:X ctrl+s wait:0.3
+is "double click selects a word" "$P/a.txt" $'X two\nthree'
+keys click:60,40 up wait:0.2 click:60,65 up wait:0.3 ctrl+End type:c ctrl+s wait:0.3
+is "a folder opens in the sidebar, and a file in it" "$P/sub/b.txt" $'bee\nc'
+keys click:280,15 up ctrl+End type:tab ctrl+s wait:0.3
+is "a click on a tab" "$P/a.txt" $'X two\nthree\ntab'
+keys ctrl+f type:three wait:0.1 ctrl+Left type:z BackSpace Escape type:3 ctrl+s wait:0.3
+is "find, its field edited, and the match replaced" "$P/a.txt" $'X two\n3\ntab'
+keys ctrl+h type:t Return type:TT Return ctrl+s wait:0.3
+is "replace all" "$P/a.txt" $'X TTwo\n3\nTTab'
+keys ctrl+z ctrl+s wait:0.3
+is "undone as one step" "$P/a.txt" $'X two\n3\ntab'
+keys ctrl+p type:b wait:0.2 Return ctrl+Home type:B ctrl+s wait:0.3
+is "Ctrl+P" "$P/sub/b.txt" $'Bbee\nc'
+keys ctrl+p wait:0.2 click:600,45 up wait:0.2 ctrl+End type:p ctrl+s wait:0.3
+is "a click in Ctrl+P's list" "$P/a.txt" $'X two\n3\ntabp'
+keys ctrl+g type:1 Return End click:290,58 drag:330,82 up ctrl+x ctrl+s wait:0.3
+[ "$(wc -l < "$P/a.txt")" = 1 ] && echo "ok   dragging selects" || { echo "FAIL dragging selects: $(cat "$P/a.txt")"; fail=1; }
+ends ctrl+q
+
+printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
+keys type:kept wait:1.4; kill -9 $Q; wait $Q 2>/dev/null
+is "not saved yet" "$P/a.txt" sun
+start; keys ctrl+s wait:0.4; is "unsaved work comes back" "$P/a.txt" keptsun; ends ctrl+q
+
+if [ -n "$GOOSEDIT_HONK" ]; then
+  printf 'module p\n' > "$P/honk.mod"; printf 'module main\n\nimport "fmt"\n\nfunc main() {\n    \n}\n' > "$P/main.hk"
+  start "$P/main.hk"; sleep 1
+  keys ctrl+g type:6 Return End type:fmt.Printl wait:1.5 Tab ctrl+s wait:0.3
+  is "a name offered and taken" "$P/main.hk" $'module main\n\nimport "fmt"\n\nfunc main() {\n    fmt.Println\n}'
+  ends ctrl+q
+fi
+grep -v '^$' "$W/log" && fail=1
+[ $fail = 0 ] && rm -r "$W" || echo "see $W"
+exit $fail

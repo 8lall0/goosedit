@@ -1,0 +1,132 @@
+module ui
+
+import "bytes"
+import "edit"
+import "text"
+import "x11"
+
+// NewField is a field holding s, selected.
+func NewField(s string) Field {
+    let mut f = Field{ Ed: edit.New(text.New([]u8(s))) }
+    f.Ed.All()
+    return f
+}
+
+func (f Field) Text() string {
+    let s, _ = string(f.Ed.Doc.Get(0, f.Ed.Doc.Len()))
+    return s
+}
+
+// Insert writes b, up to its first line's end.
+func (f mut Field) Insert(b []u8) {
+    let line, _, _ = bytes.Cut(b, []u8("\n"))
+    f.Ed.Insert(bytes.TrimRight(line, "\r"))
+}
+
+// Key takes a key, and reports whether it was one for a field.
+func (f mut Field) Key(sym i64, mods i64, typed string) bool {
+    if Keys(mut f.Ed, sym, mods, 1) {
+        return true
+    }
+    if typed == "" || typed[0] < ' ' || typed[0] == 0x7f || mods & (x11.Control | x11.Alt) != 0 {
+        return false
+    }
+    f.Insert([]u8(typed))
+    return true
+}
+
+// Field draws f in r after label.
+func (u mut Ui) Field(id string, r Rect, label string, f Field) {
+    let mut left = r
+    let name = left.Left(f64(edit.Width([]u8(label))) * u.Cell)
+    u.Text([]u8(label), name.X, name.Y, name.X + name.W, Ink)
+    u.Area(id, 0, left)
+    u.Clip(left)
+    let b = f.Ed.Doc.Get(0, f.Ed.Doc.Len())
+    let s = f.Ed.Sels[len(f.Ed.Sels) - 1]
+    let head = f64(f.Ed.Column(s.Head)) * u.Cell
+    let x = left.X - max(head + 4.0 - left.W, 0.0)
+    if s.Head != s.Anchor {
+        let from = f64(f.Ed.Column(s.From())) * u.Cell
+        u.Box(x + from, left.Y, f64(f.Ed.Column(s.To())) * u.Cell - from, u.LineH, Mark)
+    }
+    u.Text(b, x, left.Y, left.X + left.W, Ink)
+    u.Box(x + head, left.Y, 2.0, u.LineH, Caret)
+    u.Unclip()
+}
+
+// Click puts the caret of a field in r at the pixel x.
+func (f mut Field) Click(u Ui, r Rect, x f64, extend bool) {
+    let head = f64(f.Ed.Column(f.Ed.Sels[len(f.Ed.Sels) - 1].Head)) * u.Cell
+    let from = r.X - max(head + 4.0 - r.W, 0.0)
+    f.Ed.Click(f.Ed.At(0, i64(max((x - from) / u.Cell + 0.5, 0.0))), extend, false)
+}
+
+func pick(first bool, a edit.Motion, b edit.Motion) edit.Motion {
+    if first {
+        return a
+    }
+    return b
+}
+
+// Keys takes a key that moves a caret, deletes, or undoes, as in all places
+// where text is written; page is how many lines a page has.
+func Keys(ed mut edit.Editor, sym i64, mods i64, page i64) bool {
+    let extend = mods & x11.Shift != 0
+    let ctrl = mods & x11.Control != 0
+    if mods & x11.Alt != 0 {
+        return false
+    }
+    match sym {
+        x11.Left {
+            ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
+        }
+        x11.Right {
+            ed.Move(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right), extend)
+        }
+        x11.Up {
+            ed.Move(edit.Motion.Lines(-1), extend)
+        }
+        x11.Down {
+            ed.Move(edit.Motion.Lines(1), extend)
+        }
+        x11.PageUp {
+            ed.Move(edit.Motion.Lines(-page), extend)
+        }
+        x11.PageDown {
+            ed.Move(edit.Motion.Lines(page), extend)
+        }
+        x11.Home {
+            ed.Move(pick(ctrl, edit.Motion.TextStart, edit.Motion.LineStart), extend)
+        }
+        x11.End {
+            ed.Move(pick(ctrl, edit.Motion.TextEnd, edit.Motion.LineEnd), extend)
+        }
+        x11.BackSpace {
+            ed.Delete(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left))
+        }
+        x11.Delete {
+            ed.Delete(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right))
+        }
+        else {
+            if !ctrl {
+                return false
+            }
+            match sym {
+                'z' {
+                    ed.Undo()
+                }
+                'Z', 'y' {
+                    ed.Redo()
+                }
+                'a' {
+                    ed.All()
+                }
+                else {
+                    return false
+                }
+            }
+        }
+    }
+    return true
+}
