@@ -555,6 +555,53 @@ func (e mut Editor) keep(changes own []change) {
     e.join()
 }
 
+// ReplaceAll puts with in every place of what, as one step, and gives how many
+// there were.
+func (e mut Editor) ReplaceAll(what []u8, with []u8) i64 {
+    let mut changes []change
+    let mut from = 0
+    for {
+        let at = e.Find(what, from)
+        if at < from {
+            break // round again, or nowhere
+        }
+        append(mut changes, change{ at: at, old: clone(what), new: clone(with) })
+        from = at + len(what)
+        if from >= e.Doc.Len() {
+            break
+        }
+    }
+    let n = len(changes)
+    e.Single()
+    e.keep(changes)
+    return n
+}
+
+// Rewrite makes b the whole text, as one step that changes only what differs.
+// The caret stays at its line and column.
+func (e mut Editor) Rewrite(b []u8) {
+    let was = e.Doc.Get(0, e.Doc.Len())
+    let most = min(len(was), len(b))
+    let mut from = 0
+    for from < most && was[from] == b[from] {
+        from++
+    }
+    let mut end = 0
+    for end < most - from && was[len(was) - 1 - end] == b[len(b) - 1 - end] {
+        end++
+    }
+    if from + end == len(was) && len(was) == len(b) {
+        return
+    }
+    e.Single()
+    let line = e.Doc.LineOf(e.Sels[0].Head)
+    let col = e.Column(e.Sels[0].Head)
+    e.apply([]change{change{ at: from, old: clone(was[from:len(was) - end]), new: clone(b[from:len(b) - end]) }}, false)
+    let at = e.At(line, col)
+    e.Select(at, at)
+    e.done[len(e.done) - 1].after = clone(e.Sels)
+}
+
 func blanks(line []u8) i64 {
     return len(line) - len(bytes.TrimLeft(line, " \t"))
 }

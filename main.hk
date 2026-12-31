@@ -86,6 +86,7 @@ struct App {
     quit     bool
     resized  bool
     dragging bool
+    what     string    // what to replace
     pressed  time.Time // when the button last went down, and where
     px       i64
     py       i64
@@ -226,12 +227,8 @@ func (a mut App) saveAs(name string) {
 // start runs honk lsp, for the errors in Honk files.
 func (a mut App) start() {
     a.asked = true
-    let mut name = os.Getenv("GOOSEDIT_HONK")
-    if name == "" {
-        name = "honk"
-    }
     let conn, id = a.win.Handles()
-    let h, err = problems.Start(name, func() { x11.Wake(conn, u32(id)) })
+    let h, err = problems.Start(honkName(), func() { x11.Wake(conn, u32(id)) })
     if err != error.No {
         a.view.note = fmt.Sprintf("No errors are shown: %v (honk has to be in PATH)", err)
         return
@@ -415,6 +412,37 @@ func (a mut App) forget(i i64) {
     }
     a.view.pages[i].told = -1
     truncate(mut a.view.pages[i].marks, 0)
+}
+
+func honkName() string {
+    let name = os.Getenv("GOOSEDIT_HONK")
+    if name == "" {
+        return "honk"
+    }
+    return name
+}
+
+// format writes the text as honk fmt does.
+func (a mut App) format() {
+    if !strings.HasSuffix(a.view.pages[a.view.at].file, ".hk") {
+        a.view.note = "Only Honk files are formatted"
+        return
+    }
+    // (in a file of its own: the text may not be saved)
+    let f, err = os.CreateTemp("", "goosedit-*.hk")
+    if err != error.No {
+        a.view.note = fmt.Sprintf("Not formatted: %v", err)
+        return
+    }
+    let name = f.Name()
+    let werr = os.WriteFile(name, a.view.pages[a.view.at].ed.Doc.Get(0, a.view.pages[a.view.at].ed.Doc.Len()))
+    let out, rerr = exec.Command(honkName(), "fmt", name).Output()
+    let _ = os.Remove(name)
+    if werr != error.No || rerr != error.No || len(out) == 0 {
+        a.view.note = "Not formatted: honk fmt needs a file without syntax errors"
+        return
+    }
+    a.view.pages[a.view.at].ed.Rewrite(out)
 }
 
 // bar opens the bar at the bottom, asking prompt.
@@ -614,6 +642,13 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     'd' {
                         a.view.pages[a.view.at].ed.Next()
                     }
+                    'h' {
+                        a.bar(Replace, clone(a.view.query))
+                        return
+                    }
+                    'I' {
+                        a.format()
+                    }
                     'f' {
                         let mut start = clone(a.view.query)
                         let b = a.view.pages[a.view.at].ed.Selected()
@@ -718,6 +753,15 @@ func (a mut App) ask(sym i64, mods i64, typed string) {
                 a.view.asking = false
                 if a.view.prompt == ToLine {
                     a.line(a.view.query)
+                } else if a.view.prompt == Replace {
+                    if a.view.query != "" {
+                        a.what = clone(a.view.query)
+                        a.bar(With, "")
+                    }
+                } else if a.view.prompt == With {
+                    let n = a.view.pages[a.view.at].ed.ReplaceAll([]u8(a.what), []u8(a.view.query))
+                    a.view.note = fmt.Sprintf("%v replaced", n)
+                    a.view.show()
                 } else {
                     a.saveAs(clone(a.view.query))
                 }

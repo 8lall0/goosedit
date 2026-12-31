@@ -201,3 +201,29 @@ func TestLines(t mut testing.T) {
         t.Errorf("%v", e.Sels)
     }
 }
+
+func TestRewrite(t mut testing.T) {
+    let mut e = New(text.New([]u8("one two\ntwo  x\nend two")))
+    e.Select(10, 10)
+    if e.ReplaceAll([]u8("two"), []u8("2")) != 3 || all(e) != "one 2\n2  x\nend 2" {
+        t.Errorf("%q", all(e))
+    }
+    if e.ReplaceAll([]u8("2"), []u8("22")) != 3 || all(e) != "one 22\n22  x\nend 22" || e.ReplaceAll([]u8("no"), []u8("")) != 0 {
+        t.Errorf("%q", all(e))
+    }
+    e.Undo()
+    e.Undo()
+    e.Select(14, 14) // the x
+    for want in []string{"one two\n    two x\nend two\n", "", "aa", "aaa", "a"} {
+        let was = all(e)
+        e.Rewrite([]u8(want))
+        if all(e) != want {
+            t.Errorf("%q", all(e))
+        }
+        e.Undo()
+        if all(e) != was {
+            t.Errorf("undone: %q", all(e))
+        }
+        e.Redo()
+    }
+}
