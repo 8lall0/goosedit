@@ -104,6 +104,10 @@ is "the middle button closes a tab; lines sorted, and a new one" "$P/a.txt" $'Qa
 keys ctrl+shift+y wait:0.4
 grep -q '^theme = "light"' "$XDG_CONFIG_HOME/goosedit/settings.toml" && echo "ok   light colors" || { echo "FAIL light colors"; fail=1; }
 keys ctrl+shift+y wait:0.2
+keys ctrl+a type:'in up in' Escape Return type:'long line' ctrl+k ctrl+BackSpace ctrl+Home ctrl+d ctrl+k ctrl+d type:X ctrl+s wait:0.3
+is "Ctrl+K and a second key" "$P/a.txt" 'in up X'
+keys ctrl+a type:'in up in' Escape alt+F3 type:Y ctrl+s wait:0.3
+is "all the same" "$P/a.txt" "Y up Y"
 ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"

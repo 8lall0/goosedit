@@ -238,3 +238,34 @@ func (e mut Editor) SortLines() {
         e.Sels = sels // (the groups are as long as before)
     }
 }
+
+// Skip leaves the last selection for the next place with the same text.
+func (e mut Editor) Skip() {
+    let n = len(e.Sels)
+    let last = e.Sels[n - 1]
+    e.Next()
+    if len(e.Sels) > n {
+        slices.DeleteFunc(mut e.Sels, func(s Sel) bool { return s.From() == last.From() })
+    }
+}
+
+// Same selects each place with the text of the last selection, or with the
+// word at the caret.
+func (e mut Editor) Same() {
+    if e.Sels[len(e.Sels) - 1].Anchor == e.Sels[len(e.Sels) - 1].Head {
+        e.Next()
+    }
+    let last = e.Sels[len(e.Sels) - 1]
+    let what = e.Doc.Get(last.From(), last.To())
+    let mut out []Sel
+    let mut at = e.Find(what, 0)
+    // shortcut: 100,000 carets at most, past them typing would be slow
+    for at >= 0 && len(out) < 100000 && (len(out) == 0 || at > out[len(out) - 1].Anchor) {
+        append(mut out, Sel{ Anchor: at, Head: at + len(what), want: -1 })
+        at = e.Find(what, at + len(what))
+    }
+    if len(out) > 0 {
+        e.typing = false
+        e.Sels = out
+    }
+}

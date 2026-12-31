@@ -47,7 +47,7 @@ struct Command {
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [59]Command{
+let AllCommands = [60]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
@@ -79,6 +79,7 @@ let AllCommands = [59]Command{
     Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2, menu: 1 },
     Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl, menu: 2 },
     Command{ name: "Select the next same word", keys: "Ctrl+D", sym: 'd', mods: ctrl, menu: 2 },
+    Command{ name: "Select all the same", keys: "Alt+F3", sym: x11.F3, mods: alt, menu: 2 },
     Command{ name: "Select the line", keys: "Ctrl+L", sym: 'l', mods: ctrl, menu: 2 },
     Command{ name: "Split into lines", keys: "Ctrl+Shift+L", sym: 'L', mods: ctrl | shift, menu: 2 },
     Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: x11.Up, mods: alt | shift, menu: 2, line: true },

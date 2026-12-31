@@ -81,6 +81,7 @@ struct App {
     quit     bool
     dragging bool
     closed   []Spot        // tabs closed, the last one last
+    chord    bool          // Ctrl+K was pressed: the next key completes it
     tabbing  bool          // a tab is dragged, the one shown
     keeper   []keep.Keeper // none when nothing is kept
     names    i64           // how many names it was given
@@ -1127,6 +1128,26 @@ func (a mut App) symbols() {
     a.choose()
 }
 
+// second does what sym means after Ctrl+K, and reports whether it means
+// something.
+func (a mut App) second(sym i64) bool {
+    match sym {
+        'd' {
+            a.view.pages[a.view.at].ed.Skip()
+        }
+        'k' {
+            a.view.pages[a.view.at].ed.Delete(edit.Motion.LineEnd)
+        }
+        x11.BackSpace {
+            a.view.pages[a.view.at].ed.Delete(edit.Motion.LineStart)
+        }
+        else {
+            return false
+        }
+    }
+    return true
+}
+
 func (a mut App) key(sym i64, mods i64, typed string) {
     let extend = mods & x11.Shift != 0
     let ctrl = mods & x11.Control != 0
@@ -1136,6 +1157,19 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     }
     if !ctrl || sym != 'w' {
         a.view.pages[a.view.at].warned = false
+    }
+    if a.chord && (sym < x11.ShiftL || sym > x11.SuperR) {
+        a.chord = false
+        a.view.note = ""
+        if ctrl && a.second(sym) {
+            a.view.show()
+            return
+        }
+    }
+    if ctrl && sym == 'k' {
+        a.chord = true
+        a.view.note = "Ctrl+K, then: Ctrl+D skip this one, Ctrl+K delete to the line's end, Ctrl+BackSpace to its start"
+        return
     }
     if ctrl && sym == 's' && mods & x11.Alt != 0 {
         if a.saveAll() {
@@ -1242,6 +1276,10 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             a.view.pages[a.view.at].ed.SortLines()
         }
         x11.F3 {
+            if mods & x11.Alt != 0 {
+                a.view.pages[a.view.at].ed.Same()
+                return
+            }
             a.bar(Find, clone(a.query))
             a.answered(extend)
             return

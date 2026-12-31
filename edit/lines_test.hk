@@ -44,6 +44,16 @@ func TestWholeLines(t mut testing.T) {
         [2]string{after("a\nb\nc\nd", 0, 5, join), "[a b c]\nd"},
         [2]string{after("a", 0, 0, join), "[]a"},
         [2]string{after("ab perché", 3, 10, upper), "ab [PERCHÉ]"},
+        [2]string{after("ab ab ab", 0, 2, func(e mut Editor) {
+            e.Skip()
+            e.Type([]u8("x"))
+        }), "ab x[] ab"},
+        [2]string{after("ab ab cd ab", 4, 4, func(e mut Editor) {
+            e.Same()
+            e.Type([]u8("x"))
+        }), "x[] x cd x"},
+        [2]string{after("cd", 2, 2, func(e mut Editor) { e.Same() }), "[cd]"},
+        [2]string{after("", 0, 0, func(e mut Editor) { e.Same() }), "[]"},
         [2]string{after("a\nbc\nd", 3, 3, func(e mut Editor) { e.SelectLines() }), "a\n[bc\n]d"},
         [2]string{after("a\nbc\nd", 3, 3, func(e mut Editor) {
             e.SelectLines()
