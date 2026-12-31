@@ -86,7 +86,7 @@ is "a regular expression replaced" "$P/f.txt" $'dog o oegory\nx'
 printf 'a\n\tb\n' > "$P/m.go"; sleep 1.3
 keys ctrl+o type:m.go Return wait:0.2 ctrl+plus ctrl+plus ctrl+End type:'f(x){' Return type:'"y' ctrl+s wait:0.2 ctrl+0 ctrl+w wait:0.2
 is "brackets in twos, and the file's tabs" "$P/m.go" $'a\n\tb\nf(x){\n\t"y"\n}'
-keys ctrl+comma wait:0.2 ctrl+End type:'indent = 2' ctrl+s wait:0.2
+keys ctrl+comma Up Up Return wait:0.2 ctrl+End type:'indent = 2' ctrl+s wait:0.2
 grep -c "^indent" "$W/config/goosedit/settings.toml" > "$W/count"
 is "wrong settings are told, not used" "$W/count" 2
 keys ctrl+z ctrl+s wait:0.1 ctrl+plus wait:1.5 ctrl+w wait:0.2
@@ -112,7 +112,11 @@ printf 'a\n' > "$P/a.txt"; keys ctrl+shift+t wait:0.2 type:Q ctrl+s wait:0.2
 is "the closed tab again" "$P/a.txt" "Qa"
 keys middle:30,48 wait:0.2 ctrl+End type:c Return type:b Up ctrl+l ctrl+l F9 ctrl+Home ctrl+Return type:i ctrl+s wait:0.3
 is "the middle button closes a tab; lines sorted, and a new one" "$P/a.txt" $'Qa\ni\nb\nc'
-keys ctrl+shift+y wait:0.4
+keys ctrl+comma Down Down Down Return Escape wait:0.3
+grep -q '^picture = false' "$XDG_CONFIG_HOME/goosedit/settings.toml" && echo "ok   the settings' box" || { echo "FAIL the settings' box"; fail=1; }
+keys ctrl+comma wait:0.3 click:800,271 up click:640,157 drag:700,157 drag:760,157 up wait:0.4 Escape ctrl+0 wait:0.1 alt+z ctrl+comma wait:0.3 click:640,157 drag:760,157 up wait:0.4
+grep -q '^size = 3[0-9]' "$XDG_CONFIG_HOME/goosedit/settings.toml" && grep -q '^wrap = false' "$XDG_CONFIG_HOME/goosedit/settings.toml" && echo "ok   a slider and a switch" || { echo "FAIL a slider: $(cat "$XDG_CONFIG_HOME/goosedit/settings.toml")"; fail=1; }
+keys Escape ctrl+0 ctrl+shift+m ctrl+shift+y wait:0.4
 grep -q '^theme = "light"' "$XDG_CONFIG_HOME/goosedit/settings.toml" && echo "ok   light colors" || { echo "FAIL light colors"; fail=1; }
 keys ctrl+shift+y wait:0.2
 keys ctrl+a type:'in up in' Escape Return type:'long line' ctrl+k ctrl+BackSpace ctrl+Home ctrl+d ctrl+k ctrl+d type:X ctrl+s wait:0.3

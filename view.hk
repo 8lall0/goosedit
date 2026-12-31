@@ -209,6 +209,7 @@ struct View {
     field   ui.Field // the answer
     panel   Panel
     menu    Menu
+    prefs   Prefs
     tip     Tip
     lost    bool            // what is looked for is nowhere
     how     pattern.How     // how it is looked for
@@ -644,6 +645,9 @@ func (v mut View) build(u mut ui.Ui) bool {
     }
     if v.choosing() {
         v.chooser(mut u)
+    }
+    if v.prefs.open {
+        v.settings(mut u)
     }
     if v.menu.open {
         v.choices(mut u)

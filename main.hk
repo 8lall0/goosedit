@@ -1029,20 +1029,10 @@ func (a mut App) command(sym i64, shift bool) bool {
             if a.u.Look.Back == ui.Light.Back {
                 theme = "dark"
             }
-            a.u.Look, a.view.code = lookOf(theme)
-            a.set("theme", strconv.Quote(theme))
+            a.theme(theme)
         }
         ',' {
-            let file, err = settings.File()
-            let mut failed = err
-            if failed == error.No {
-                failed = settings.Make(file)
-            }
-            if failed != error.No {
-                a.view.note = fmt.Sprintf("No settings: %v", failed)
-                return true
-            }
-            a.open(file)
+            a.view.prefs = Prefs{ open: true, indent: a.usual }
         }
         'm' {
             let _, at = a.view.brackets()
@@ -1070,6 +1060,36 @@ func (a mut App) command(sym i64, shift bool) bool {
         }
     }
     return true
+}
+
+// settingsFile opens the settings as a text.
+func (a mut App) settingsFile() {
+    let file, err = settings.File()
+    let mut failed = err
+    if failed == error.No {
+        failed = settings.Make(file)
+    }
+    if failed != error.No {
+        a.view.note = fmt.Sprintf("No settings: %v", failed)
+        return
+    }
+    a.open(file)
+}
+
+// theme changes the colors, from now on.
+func (a mut App) theme(name string) {
+    a.u.Look, a.view.code = lookOf(name)
+    a.set("theme", strconv.Quote(name))
+}
+
+// rewrap wraps long lines, or no longer.
+func (a mut App) rewrap() {
+    a.view.wrap = !a.view.wrap
+    a.set("wrap", fmt.Sprintf("%v", a.view.wrap))
+    if a.view.wrap && a.view.pages[a.view.at].ed.Doc.Len() > edit.MostWrap {
+        a.view.note = "Lines are wrapped in texts up to 1 MB"
+    }
+    a.view.show()
 }
 
 // set writes a value in the settings' file.
@@ -1246,12 +1266,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         return
     }
     if sym == 'z' && mods & x11.Alt != 0 && !ctrl {
-        a.view.wrap = !a.view.wrap
-        a.set("wrap", fmt.Sprintf("%v", a.view.wrap))
-        if a.view.wrap && a.view.pages[a.view.at].ed.Doc.Len() > edit.MostWrap {
-            a.view.note = "Lines are wrapped in texts up to 1 MB"
-        }
-        a.view.show()
+        a.rewrap()
         return
     }
     if sym == x11.Left && mods & x11.Alt != 0 {
@@ -2076,6 +2091,10 @@ func (a mut App) noticed() {
 // press is a press of the left button.
 func (a mut App) press(x i64, y i64, mods i64) {
     let hit = a.u.At(f64(x), f64(y))
+    if a.view.prefs.open {
+        a.prefsPress(hit, f64(x))
+        return
+    }
     if a.view.menu.open {
         let was = a.view.menu.kind
         a.view.menu.open = false
@@ -2266,6 +2285,10 @@ func (a mut App) take(e x11.Event) {
                 return // Shift, Ctrl... alone
             }
             a.view.note = ""
+            if a.view.prefs.open {
+                a.prefsKey(sym)
+                return
+            }
             if a.view.menu.open {
                 a.menuKey(sym)
                 return
@@ -2333,7 +2356,11 @@ func (a mut App) take(e x11.Event) {
             }
         }
         x11.Event.Move(x, y) {
-            if a.pull > 0.0 {
+            if a.view.prefs.open {
+                if a.view.prefs.drag {
+                    a.slid(f64(x))
+                }
+            } else if a.pull > 0.0 {
                 a.view.pages[a.view.at].goal = a.pullTop + (f64(y) - a.pulled) * a.pull
                 a.view.pages[a.view.at].top = max(min(a.view.pages[a.view.at].goal, a.view.end()), 0.0)
             } else if a.tabbing {
@@ -2363,6 +2390,10 @@ func (a mut App) take(e x11.Event) {
             }
         }
         x11.Event.Release {
+            if a.view.prefs.drag {
+                a.view.prefs.drag = false
+                a.size(a.view.prefs.size)
+            }
             a.view.pages[a.view.at].ed.Settle()
             a.dragging = false
             a.pull = 0.0
@@ -2370,6 +2401,9 @@ func (a mut App) take(e x11.Event) {
             a.boxing = false
         }
         x11.Event.Paste(b) {
+            if a.view.prefs.open {
+                return
+            }
             if a.view.prompt != "" {
                 a.view.field.Insert(b)
                 a.wrote()
@@ -2462,7 +2496,7 @@ func main() error {
         }
         for !(e is x11.Event.None) {
             // (a mouse that only passes by needs no new picture)
-            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.pull > 0.0 || a.tabbing || a.view.menu.open || len(a.view.tip.lines) > 0
+            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.pull > 0.0 || a.tabbing || a.view.menu.open || a.view.prefs.drag || len(a.view.tip.lines) > 0
             a.take(e)
             e = a.u.Win.Poll()
         }
