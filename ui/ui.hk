@@ -112,6 +112,7 @@ struct slot {
     h    f32
     left f32
     top  f32
+    tile u32 // over 0 for a picture: the width of its four tiles
 }
 
 // Ui is a window and what is drawn in it.
@@ -256,25 +257,10 @@ func (u mut Ui) Fill(r Rect, color u32) {
 
 // other draws r with another of the system's fonts, no wider than its columns; or
 // as the font's box, when none has it.
-// shortcut: emoji have no color, and those only a font of pictures has are boxes
 func (u mut Ui) other(r rune) font.Glyph {
-    let out, err = exec.Command("fc-match", "-f", "%{file}\n%{index}", fmt.Sprintf("monospace:color=false:charset=%x", i64(r))).Output()
-    let name, serr = string(out)
-    if err != error.No || serr != error.No {
-        return u.font.Draw(0, FontSize)
-    }
-    let mut at = slices.Index(u.names, name)
+    let at = u.system(fmt.Sprintf("monospace:color=false:charset=%x", i64(r)))
     if at < 0 {
-        let file, number, _ = strings.Cut(name, "\n")
-        let data, rerr = os.ReadFile(file)
-        let index, _ = strconv.ParseInt(number, 10)
-        let f, perr = font.Parse(data, index & 0xffff)
-        if rerr != error.No || perr != error.No {
-            return u.font.Draw(0, FontSize)
-        }
-        at = len(u.names)
-        append(mut u.names, name)
-        append(mut u.more, f)
+        return u.font.Draw(0, FontSize)
     }
     let g = u.more[at].Index(r)
     if g == 0 {
@@ -284,10 +270,41 @@ func (u mut Ui) other(r rune) font.Glyph {
     return u.more[at].Draw(g, FontSize * min(1.0, u.Cell * f64(max(edit.Cells(r), 1)) / max(wide, 1.0)))
 }
 
+// system reads the system's font for a fontconfig pattern: its place in
+// u.more, -1 for none.
+func (u mut Ui) system(pattern string) i64 {
+    let out, err = exec.Command("fc-match", "-f", "%{file}\n%{index}", pattern).Output()
+    let name, serr = string(out)
+    if err != error.No || serr != error.No {
+        return -1
+    }
+    let at = slices.Index(u.names, name)
+    if at >= 0 {
+        return at
+    }
+    let file, number, _ = strings.Cut(name, "\n")
+    let data, rerr = os.ReadFile(file)
+    let index, _ = strconv.ParseInt(number, 10)
+    let f, perr = font.Parse(data, index & 0xffff)
+    if rerr != error.No || perr != error.No {
+        return -1
+    }
+    append(mut u.names, name)
+    append(mut u.more, f)
+    return len(u.names) - 1
+}
+
 func (u mut Ui) glyph(r rune) slot {
     let s, found = u.slots.get(r)
     if found {
         return s
+    }
+    if i64(r) >= 0x1f000 {
+        let e = u.emoji(r)
+        if e.tile > 0 {
+            u.slots.set(r, e)
+            return e
+        }
     }
     let g = u.font.Index(r)
     let mut d = font.Glyph{}
@@ -296,20 +313,53 @@ func (u mut Ui) glyph(r rune) slot {
     } else {
         d = u.other(r)
     }
-    if u.x + d.W > gpu.SheetSize {
+    let mut made = u.keep(d.W, d.H, d.Pix)
+    made.left = f32(d.Left)
+    made.top = f32(d.Top)
+    u.slots.set(r, made)
+    return made
+}
+
+// keep puts pixels in the sheet; the slot is empty when it is full.
+// shortcut: once the sheet is full new glyphs stay blank, when a text uses thousands of signs
+func (u mut Ui) keep(w i64, h i64, pix []u8) slot {
+    if u.x + w > gpu.SheetSize {
         u.x = 0
         u.y += u.row + 1
         u.row = 0
     }
-    let mut made slot
-    // shortcut: once the sheet is full new glyphs stay blank, when a text uses thousands of signs
-    if d.W > 0 && u.y + d.H <= gpu.SheetSize {
-        u.gpu.Paint(u.x, u.y, d.W, d.H, d.Pix)
-        made = slot{ u: f32(u.x), v: f32(u.y), w: f32(d.W), h: f32(d.H), left: f32(d.Left), top: f32(d.Top) }
-        u.x += d.W + 1
-        u.row = max(u.row, d.H)
+    if w == 0 || u.y + h > gpu.SheetSize {
+        return slot{}
     }
-    u.slots.set(r, made)
+    u.gpu.Paint(u.x, u.y, w, h, pix)
+    let made = slot{ u: f32(u.x), v: f32(u.y), w: f32(w), h: f32(h) }
+    u.x += w + 1
+    u.row = max(u.row, h)
+    return made
+}
+
+// emoji is the picture of r two columns wide, if the system has one.
+func (u mut Ui) emoji(r rune) slot {
+    let at = u.system(fmt.Sprintf("emoji:color=true:charset=%x", i64(r)))
+    if at < 0 {
+        return slot{}
+    }
+    let p = u.more[at].Picture(u.more[at].Index(r), i64(u.Cell * 2.0), i64(u.LineH) - 2)
+    // the colors apart: the sheet has one byte a pixel
+    let mut tiles = make([]u8, len(p.Pix))
+    for y in 0..p.H {
+        for x in 0..p.W {
+            for k in 0..4 {
+                tiles[(y * 4 + k) * p.W + x] = p.Pix[(y * p.W + x) * 4 + k]
+            }
+        }
+    }
+    let mut made = u.keep(p.W * 4, p.H, tiles)
+    if made.w > 0.0 {
+        made.w = f32(p.W)
+        made.tile = u32(p.W)
+        made.top = f32(math.Floor(u.base - (u.LineH - f64(p.H)) / 2.0))
+    }
     return made
 }
 
@@ -359,7 +409,12 @@ func (u mut Ui) Colored(b []u8, x f64, y f64, to f64, color u32, spans []Span) {
         let whole = Rect{ X: f64(f32(math.Floor(at + 0.5)) + s.left), Y: f64(baseline - s.top), W: f64(s.w), H: f64(s.h) }
         let seen = u.clip().And(whole)
         if seen.W > 0.0 && seen.H > 0.0 {
-            append(mut u.quads, gpu.Quad{ X: f32(seen.X), Y: f32(seen.Y), W: f32(seen.W), H: f32(seen.H), U: s.u + f32(seen.X - whole.X), V: s.v + f32(seen.Y - whole.Y), Color: ink })
+            let mut at = s.u + f32(seen.X - whole.X)
+            if s.tile > 0 {
+                at += 4096.0 // for the shader: a picture
+                ink = s.tile | 0xff000000
+            }
+            append(mut u.quads, gpu.Quad{ X: f32(seen.X), Y: f32(seen.Y), W: f32(seen.W), H: f32(seen.H), U: at, V: s.v + f32(seen.Y - whole.Y), Color: ink })
         }
     }
 }

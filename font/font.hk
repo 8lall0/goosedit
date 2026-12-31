@@ -99,7 +99,7 @@ func Parse(data own []u8, index i64) (Font, error) {
     f.loca = f.table("loca")
     f.hmtx = f.table("hmtx")
     let cff = f.table("CFF ")
-    if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || cff == 0 && (f.glyf == 0 || f.loca == 0) || f.hmtx == 0 {
+    if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || cff == 0 && f.table("CBDT") == 0 && (f.glyf == 0 || f.loca == 0) || f.hmtx == 0 {
         return Font{}, error("font: not a TrueType or OpenType font (a table is missing)")
     }
     f.Units = f.u16at(head + 18)
@@ -196,7 +196,7 @@ func (f Font) offset(g i64) i64 {
 
 // outline appends the lines of glyph g, scaled and moved, to out.
 func (f Font) outline(g i64, sx f64, sy f64, dx f64, dy f64, depth i64, out mut []Line) {
-    if g < 0 || g >= f.glyphs || depth > 5 {
+    if g < 0 || g >= f.glyphs || depth > 5 || f.cff == 0 && f.glyf == 0 {
         return
     }
     if f.cff != 0 {
