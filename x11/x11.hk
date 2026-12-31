@@ -50,6 +50,7 @@ enum Event {
     Resize(i64, i64)
     Key(i64, i64, string) // the key's sign (Left...), the modifiers held, what it types
     Scroll(i64, i64)      // wheel steps, down is positive, at x
+    Slide(i64)            // wheel steps sideways, right is positive
     Press(i64, i64, i64)  // the left button went down at x, y, with the modifiers held
     Drag(i64, i64)
     Release
@@ -200,11 +201,15 @@ func (w mut Window) read(e i64) Event {
                 1 {
                     return Event.Press(i16at(b, 24), i16at(b, 26), state & 0xff)
                 }
-                4 {
-                    return Event.Scroll(-1, i16at(b, 24))
+                4, 5 {
+                    let d = i64(b[1]) * 2 - 9
+                    if state & Shift != 0 {
+                        return Event.Slide(d)
+                    }
+                    return Event.Scroll(d, i16at(b, 24))
                 }
-                5 {
-                    return Event.Scroll(1, i16at(b, 24))
+                6, 7 {
+                    return Event.Slide(i64(b[1]) * 2 - 13)
                 }
                 else {
                     return Event.Other

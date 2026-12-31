@@ -2,6 +2,7 @@ module tree
 
 import "os"
 import "path/filepath"
+import "strings"
 import "testing"
 
 func names(t Tree) string {
@@ -33,5 +34,34 @@ func TestToggle(t mut testing.T) {
     let _ = tr.Toggle(3) // a file: nothing
     if names(tr) != "1b 1Zoo 1a.hk 1B.txt " {
         t.Errorf("closed: %v", names(tr))
+    }
+}
+
+func TestMatch(t mut testing.T) {
+    let mut files []File
+    for p in []string{"docs/main.md", "main.hk", "std/net/http/client.hk", "std/net/http/client_test.hk", "text/text.hk", "x/remain.hk"} {
+        append(mut files, File{ path: p, small: p })
+    }
+    let cases = []string{
+        "main", "main.hk docs/main.md x/remain.hk",
+        "http cl", "std/net/http/client.hk std/net/http/client_test.hk",
+        "TT", "std/net/http/client.hk std/net/http/client_test.hk text/text.hk",
+        "zzz", "",
+    }
+    for let mut i = 0; i < len(cases); i += 2 {
+        let got = strings.Join(Match(files, cases[i], 9), " ")
+        if got != cases[i + 1] {
+            t.Errorf("%q: %v", cases[i], got)
+        }
+    }
+    let dir = t.TempDir()
+    for d in []string{"a/b", ".git", "node_modules/x"} {
+        let _ = os.MkdirAll(filepath.Join(dir, d))
+    }
+    for f in []string{"a/b/one", ".git/no", "node_modules/x/no", ".seen", "two"} {
+        let _ = os.WriteFile(filepath.Join(dir, f), []u8("1"))
+    }
+    if strings.Join(walk(dir), " ") != ".seen two a/b/one" {
+        t.Errorf("%v", walk(dir))
     }
 }

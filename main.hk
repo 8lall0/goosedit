@@ -225,6 +225,15 @@ func (a mut App) command(sym i64, shift bool) bool {
         'w' {
             a.closeTab(a.view.at)
         }
+        'p' {
+            if len(a.view.tree.Entries) == 0 {
+                a.view.note = "Ctrl+P needs a folder: goosedit FOLDER"
+                return true
+            }
+            a.view.files = tree.Files(a.view.tree.Entries[0].Path)
+            a.bar(GoTo, "")
+            a.choose()
+        }
         'q' {
             a.close()
         }
@@ -376,8 +385,43 @@ func (a mut App) find(at i64, back bool) {
     }
 }
 
+// choose finds the files that answer the query.
+func (a mut App) choose() {
+    a.view.found = tree.Match(a.view.files, a.view.query, 12)
+    a.view.pick = 0
+}
+
+// goTo takes a key while Ctrl+P's files are shown, and reports whether it was
+// for them.
+func (a mut App) goTo(sym i64) bool {
+    let n = len(a.view.found)
+    match sym {
+        x11.Down {
+            a.view.pick = min(a.view.pick + 1, max(n - 1, 0))
+        }
+        x11.Up {
+            a.view.pick = max(a.view.pick - 1, 0)
+        }
+        x11.Return, x11.Enter {
+            if n > 0 {
+                a.view.asking = false
+                a.open(filepath.Join(a.view.tree.Entries[0].Path, a.view.found[a.view.pick]))
+            }
+        }
+        x11.F3 {
+        }
+        else {
+            return false
+        }
+    }
+    return true
+}
+
 // ask takes a key while the bar for finding is open.
 func (a mut App) ask(sym i64, mods i64, typed string) {
+    if a.view.prompt == GoTo && a.goTo(sym) {
+        return
+    }
     let s = a.view.pages[a.view.at].ed.Sels[0]
     let finding = a.view.prompt == "Find: "
     match sym {
@@ -401,6 +445,8 @@ func (a mut App) ask(sym i64, mods i64, typed string) {
             a.view.query = clone(a.view.query[:len(a.view.query) - n])
             if finding {
                 a.find(s.From(), false)
+            } else if a.view.prompt == GoTo {
+                a.choose()
             }
         }
         else {
@@ -408,6 +454,8 @@ func (a mut App) ask(sym i64, mods i64, typed string) {
                 a.view.query += typed
                 if finding {
                     a.find(s.From(), false)
+                } else if a.view.prompt == GoTo {
+                    a.choose()
                 }
             }
         }
@@ -468,6 +516,9 @@ func (a mut App) take(e x11.Event) {
                 a.view.pages[a.view.at].goal += f64(d) * a.view.lineH * 3.0
             }
         }
+        x11.Event.Slide(d) {
+            a.view.slide(d)
+        }
         x11.Event.Key(sym, mods, typed) {
             if sym >= 0xffe1 && sym <= 0xffee || sym == 0xfe03 {
                 return // Shift, Ctrl... alone
@@ -479,6 +530,10 @@ func (a mut App) take(e x11.Event) {
         }
         x11.Event.Press(x, y, mods) {
             a.view.note = ""
+            if a.view.asking && a.view.prompt == GoTo {
+                a.view.asking = false
+                return
+            }
             a.press(x, y, mods)
         }
         x11.Event.Drag(x, y) {

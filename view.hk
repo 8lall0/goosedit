@@ -28,6 +28,7 @@ let Bar u32 = 0x60a09088
 
 let FontSize = 15.0
 let Pad = 12.0
+let GoTo = "Go to file: "
 let SideWidth = 240.0
 let Side u32 = 0xff1d1713
 
@@ -82,6 +83,7 @@ struct Page {
     states []u8   // the syntax state before each line, as far as looked at
     top    f64    // the pixel of the text at the area's top
     goal   f64    // where top is moving to
+    over   f64    // the pixels scrolled sideways
     warned bool   // closing it with changes was tried once
 }
 
@@ -102,8 +104,11 @@ struct View {
     side   f64  // how far the sidebar is scrolled
     w      f64  // the window's size
     h      f64
-    note   string // told at the bottom until the next key
-    prompt string // what the bar asks: "Find: ", "Save as: "
+    note   string      // told at the bottom until the next key
+    prompt string      // what the bar asks: "Find: ", "Save as: "
+    files  []tree.File // what Ctrl+P chooses from
+    found  []string    // those that answer the query
+    pick   i64         // the one chosen
     glyphs Glyphs
     quads  []gpu.Quad
     asking bool   // the bar for finding is open
@@ -130,7 +135,7 @@ func (v View) y0() f64 {
 
 // room is the height of the area for the text.
 func (v View) room() f64 {
-    if v.asking {
+    if v.asking && v.prompt != GoTo {
         return max(v.h - v.y0() - v.lineH - 10.0, 1.0)
     }
     return max(v.h - v.y0(), 1.0)
@@ -144,7 +149,7 @@ func (v View) left() f64 {
 // place is the text's place at a pixel of the window.
 func (v View) place(x i64, y i64) i64 {
     let line = i64(math.Floor((f64(y) - v.y0() - Pad + v.pages[v.at].top) / v.lineH))
-    let col = i64(max(math.Floor((f64(x) - v.left()) / v.cell + 0.5), 0.0))
+    let col = i64(max(math.Floor((f64(x) - v.left() + v.pages[v.at].over) / v.cell + 0.5), 0.0))
     return v.pages[v.at].ed.At(line, col)
 }
 
@@ -155,6 +160,32 @@ func (v mut View) show() {
     let room = min(v.lineH * 2.0, h / 4.0)
     v.pages[v.at].goal = min(v.pages[v.at].goal, max(y - room, 0.0))
     v.pages[v.at].goal = max(v.pages[v.at].goal, y + Pad * 2.0 + v.lineH + room - h)
+    let at = f64(v.pages[v.at].ed.Column(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)) * v.cell
+    let wide = max(v.w - v.left() - Pad * 2.0, v.cell)
+    let beside = min(v.cell * 4.0, wide / 4.0)
+    if at < v.pages[v.at].over {
+        v.pages[v.at].over = max(at - beside, 0.0)
+    } else if at > v.pages[v.at].over + wide {
+        v.pages[v.at].over = at - wide + beside
+    }
+}
+
+// slide scrolls sideways by d steps, as far as the longest line in the window.
+func (v mut View) slide(d i64) {
+    let first = min(max(i64((v.pages[v.at].top - Pad) / v.lineH), 0), v.pages[v.at].ed.Doc.Lines() - 1)
+    let last = min(first + i64(v.room() / v.lineH) + 2, v.pages[v.at].ed.Doc.Lines())
+    let mut cols = 0
+    for i in first..last {
+        let from = v.pages[v.at].ed.Doc.Start(i)
+        let to = v.pages[v.at].ed.Doc.End(i)
+        if to - from > 65536 {
+            cols = max(cols, to - from) // near enough, without reading it all
+        } else {
+            cols = max(cols, edit.Width(v.pages[v.at].ed.Doc.Get(from, to)))
+        }
+    }
+    let most = max(f64(cols + 1) * v.cell - (v.w - v.left() - Pad * 2.0), 0.0)
+    v.pages[v.at].over = max(min(v.pages[v.at].over + f64(d) * v.cell * 6.0, most), 0.0)
 }
 
 func (v View) end() f64 {
@@ -257,7 +288,7 @@ func (v mut View) text(b []u8, x f64, y f64, w f64, color u32, out mut gpu.Gpu) 
             return
         }
         col++
-        if r == ' ' {
+        if r == ' ' || at < -v.cell {
             continue
         }
         for span < len(v.spans) && v.spans[span].To < i {
@@ -288,7 +319,8 @@ func (v mut View) build(out mut gpu.Gpu) bool {
     truncate(mut v.quads, 0)
     let lines = v.pages[v.at].ed.Doc.Lines()
     let digits = len(str(lines))
-    let left = v.left()
+    let edge = v.left()
+    let left = edge - v.pages[v.at].over
     let first = max(i64((v.pages[v.at].top - Pad) / v.lineH), 0)
     let last = min(first + i64(h / v.lineH) + 2, lines)
     let whole = !v.pages[v.at].honk || v.look(last)
@@ -319,12 +351,9 @@ func (v mut View) build(out mut gpu.Gpu) bool {
             v.box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, Mark)
         }
     }
-    let most = i64(w / v.cell) * 4 + 16 // a character is at most 4 bytes
+    let most = i64((w + v.pages[v.at].over) / v.cell) * 4 + 16 // a character is at most 4 bytes
     for i in first..last {
         let y = f64(i) * v.lineH + shift
-        let num = str(i + 1)
-        truncate(mut v.spans, 0)
-        v.text([]u8(num), x0 + Pad + f64(digits - len(num)) * v.cell, y, w, Faint, mut out)
         let mut line = v.pages[v.at].ed.Doc.Get(starts[i - first], min(starts[i - first + 1], starts[i - first] + most))
         line = bytes.TrimRight(line, "\r\n")
         if v.pages[v.at].honk {
@@ -339,6 +368,15 @@ func (v mut View) build(out mut gpu.Gpu) bool {
             v.box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(s.Head)) * v.lineH + shift), 2.0, v.lineH, Caret)
         }
     }
+    // the line numbers, over what is scrolled under them
+    if v.pages[v.at].over > 0.0 {
+        v.box(x0, v.y0(), edge - x0 - Pad / 2.0, v.h, Back)
+    }
+    truncate(mut v.spans, 0)
+    for i in first..last {
+        let num = str(i + 1)
+        v.text([]u8(num), x0 + Pad + f64(digits - len(num)) * v.cell, f64(i) * v.lineH + shift, w, Faint, mut out)
+    }
     let end = v.end()
     if end > 0.0 {
         let size = max(h * h / (end + h), 32.0)
@@ -347,6 +385,10 @@ func (v mut View) build(out mut gpu.Gpu) bool {
     v.tabs(mut out)
     if v.folder {
         v.sidebar(mut out)
+    }
+    if v.asking && v.prompt == GoTo {
+        v.chooser(mut out)
+        return whole
     }
     if v.asking || v.note != "" {
         let y = v.h - v.lineH - 10.0
@@ -364,6 +406,37 @@ func (v mut View) build(out mut gpu.Gpu) bool {
         v.box(Pad + f64(edit.Width([]u8(v.prompt + v.query))) * v.cell, y + 5.0, 2.0, v.lineH, Caret)
     }
     return whole
+}
+
+// chooser draws the files Ctrl+P found.
+func (v mut View) chooser(out mut gpu.Gpu) {
+    let w = min(v.w - 2.0 * Pad, 640.0)
+    let x = math.Floor((v.w - w) / 2.0)
+    let tall = v.lineH + 4.0
+    v.box(x - 1.0, 0.0, w + 2.0, tall * f64(len(v.found) + 1) + 13.0, Faint)
+    v.box(x, 0.0, w, tall * f64(len(v.found) + 1) + 12.0, Side)
+    v.box(x, 0.0, w, tall + 4.0, Now)
+    truncate(mut v.spans, 0)
+    let mut ask = v.prompt + v.query
+    if len(v.found) == 0 {
+        ask += "   (no file)"
+    }
+    v.text([]u8(ask), x + Pad, 4.0, x + w - Pad - v.cell, Ink, mut out)
+    v.box(x + Pad + f64(edit.Width([]u8(v.prompt + v.query))) * v.cell, 4.0, 2.0, v.lineH, Caret)
+    for i in 0..len(v.found) {
+        let y = tall * f64(i + 1) + 8.0
+        if i == v.pick {
+            v.box(x, y, w, tall, Mark)
+        }
+        let path = clone(v.found[i])
+        let name = filepath.Base(path)
+        v.text([]u8(name), x + Pad, y + 2.0, x + w - Pad - v.cell, Ink, mut out)
+        let mut dir = filepath.Dir(path)
+        if dir == "." {
+            dir = ""
+        }
+        v.text([]u8(dir), x + Pad + f64(edit.Width([]u8(name)) + 2) * v.cell, y + 2.0, x + w - Pad - v.cell, Faint, mut out)
+    }
 }
 
 // tabWidth is the width of a page's tab.

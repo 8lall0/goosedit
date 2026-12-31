@@ -1,0 +1,118 @@
+module tree
+
+import "os"
+import "os/exec"
+import "path/filepath"
+import "slices"
+import "strings"
+
+let mostFiles = 50000
+
+// File is a file Ctrl+P can choose.
+struct File {
+    path  string
+    small string // in small letters
+}
+
+// Files lists the files under dir, their paths from dir on: those git would
+// keep, or without git all but hidden folders and node_modules.
+func Files(dir string) []File {
+    let mut paths = kept(dir)
+    if len(paths) == 0 {
+        paths = walk(dir)
+    }
+    slices.Sort(mut paths)
+    let mut out []File
+    for p in paths {
+        append(mut out, File{ path: p, small: strings.ToLower(p) })
+    }
+    return out
+}
+
+// kept asks git: none when dir is not in a repository, or there is no git.
+func kept(dir string) []string {
+    let mut c = exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate")
+    c.Dir = dir
+    let b, err = c.Output()
+    let s, serr = string(b)
+    if err != error.No || serr != error.No {
+        return []string{}
+    }
+    return strings.FieldsFunc(s, func(r rune) bool { return r == rune(0) })
+}
+
+// walk lists the files under dir itself. Links are not followed.
+func walk(dir string) []string {
+    // shortcut: 50,000 files at most, until a folder without git is bigger
+    let mut out []string
+    let mut left = []string{""}
+    for len(left) > 0 && len(out) < mostFiles {
+        let at = clone(left[len(left) - 1])
+        truncate(mut left, len(left) - 1)
+        let found, _ = os.ReadDir(filepath.Join(dir, at)) // one we may not read is left out
+        for e in found {
+            let path = filepath.Join(at, e.Name())
+            if e.IsDir() {
+                if !strings.HasPrefix(e.Name(), ".") && e.Name() != "node_modules" {
+                    append(mut left, path)
+                }
+            } else {
+                append(mut out, path)
+            }
+        }
+    }
+    return out
+}
+
+// after reports whether the letters of q come in s in this order.
+func after(s string, q string) bool {
+    let mut k = 0
+    for i in 0..len(s) {
+        if k < len(q) && s[i] == q[k] {
+            k++
+        }
+    }
+    return k == len(q)
+}
+
+// score says how well path answers q, both in small letters: 0 not at all.
+func score(path string, q string) i64 {
+    let name = filepath.Base(path)
+    let mut n = 0
+    if strings.HasPrefix(name, q) {
+        n = 5
+    } else if strings.Contains(name, q) {
+        n = 4
+    } else if strings.Contains(path, q) {
+        n = 3
+    } else if after(name, q) {
+        n = 2
+    } else if after(path, q) {
+        n = 1
+    }
+    return n * 10000 - min(len(path), 9999) * min(n, 1)
+}
+
+struct hit {
+    path  string
+    score i64
+}
+
+// Match gives the files that answer query best, at most most of them. Spaces
+// in the query do not count.
+func Match(files []File, query string, most i64) []string {
+    let q = strings.ToLower(strings.ReplaceAll(query, " ", ""))
+    let mut hits []hit
+    for f in files {
+        let s = score(f.small, q)
+        if s > 0 {
+            append(mut hits, hit{ path: f.path, score: s })
+        }
+    }
+    slices.SortStableFunc(mut hits, func(a hit, b hit) i64 { return b.score - a.score })
+    let mut out []string
+    for h in hits[:min(len(hits), most)] {
+        append(mut out, h.path)
+    }
+    return out
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """keys.py TITLE EVENT...: sends keys and clicks to the window whose title holds
 TITLE, and to no other. An event is a key's X11 name with the modifiers before
-it (ctrl+shift+Left), type:TEXT (letters, digits and spaces), click:X,Y,
+it (ctrl+shift+Left), type:TEXT (letters, digits and spaces), click:X,Y, button:N,
 drag:X,Y, up, or wait:SECONDS."""
 import ctypes as C, sys, time
 X = C.CDLL('libX11.so.6')
@@ -38,6 +38,7 @@ for a in sys.argv[2:]:
     if a.startswith('type:'):
         for c in v: key('space' if c == ' ' else ('shift+' if c.isupper() else '') + c)
     elif a.startswith('click:'): x, y = map(int, v.split(',')); send(4, 1, 0, x, y)
+    elif a.startswith('button:'): send(4, int(v), 0, 600, 300)  # 4 to 7: the wheel
     elif a.startswith('drag:'): x, y = map(int, v.split(',')); send(6, 0, 0x100, x, y)
     elif a == 'up': send(5, 1)
     elif a.startswith('wait:'): time.sleep(float(v))
