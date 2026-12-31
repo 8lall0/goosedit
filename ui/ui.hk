@@ -15,11 +15,13 @@ module ui
 
 import "edit"
 import "errors"
+import "fmt"
 import "font"
 import "gpu"
 import "math"
 import "os"
 import "os/exec"
+import "slices"
 import "strings"
 import "thread"
 import "unicode/utf8"
@@ -121,6 +123,8 @@ struct Ui {
     base   f64 // from a line's top to its baseline
     gpu    gpu.Gpu
     font   font.Font
+    more   []font.Font // for characters it lacks
+    names  []string    // their files
     slots  map[rune]slot
     x      i64 // the next free place in the sheet
     y      i64
@@ -249,12 +253,46 @@ func (u mut Ui) Fill(r Rect, color u32) {
     u.Box(r.X, r.Y, r.W, r.H, color)
 }
 
+// other draws r with another of the system's fonts, no wider than a column; or
+// as the font's box, when none has it.
+// shortcut: only TrueType outlines: Chinese and Japanese mostly come in CFF, and emoji have no color
+func (u mut Ui) other(r rune) font.Glyph {
+    let out, err = exec.Command("fc-match", "-f", "%{file}", fmt.Sprintf("monospace:fontformat=TrueType:color=false:charset=%x", i64(r))).Output()
+    let name, serr = string(out)
+    if err != error.No || serr != error.No {
+        return u.font.Draw(0, FontSize)
+    }
+    let mut at = slices.Index(u.names, name)
+    if at < 0 {
+        let data, rerr = os.ReadFile(name)
+        let f, perr = font.Parse(data)
+        if rerr != error.No || perr != error.No {
+            return u.font.Draw(0, FontSize)
+        }
+        at = len(u.names)
+        append(mut u.names, name)
+        append(mut u.more, f)
+    }
+    let g = u.more[at].Index(r)
+    if g == 0 {
+        return u.font.Draw(0, FontSize)
+    }
+    let wide = f64(u.more[at].Advance(g)) * FontSize / f64(u.more[at].Units)
+    return u.more[at].Draw(g, FontSize * min(1.0, u.Cell / max(wide, 1.0)))
+}
+
 func (u mut Ui) glyph(r rune) slot {
     let s, found = u.slots.get(r)
     if found {
         return s
     }
-    let d = u.font.Draw(u.font.Index(r), FontSize)
+    let g = u.font.Index(r)
+    let mut d = font.Glyph{}
+    if g != 0 || r < ' ' {
+        d = u.font.Draw(g, FontSize)
+    } else {
+        d = u.other(r)
+    }
     if u.x + d.W > gpu.SheetSize {
         u.x = 0
         u.y += u.row + 1

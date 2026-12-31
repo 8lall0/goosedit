@@ -340,7 +340,7 @@ func (v mut View) move(dt f64) bool {
 // none. Brackets in strings and comments of Honk match nothing.
 func (v mut View) brackets() (i64, i64) {
     let head = v.pages[v.at].ed.Sels[0].Head
-    let key = [3]i64{v.pages[v.at].ed.Version, head, v.at}
+    let key = [3]i64{v.pages[v.at].ed.Version, head + 1, v.at} // (never the empty one it starts with)
     if key != v.pairFor {
         v.pairFor = key
         v.pair = [2]i64{-1, -1}
