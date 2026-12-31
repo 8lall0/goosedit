@@ -59,6 +59,14 @@ keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveal
 is "commands by name" "$P/a.txt" k
 ends ctrl+q
 
+printf 'left\n' > "$P/a.txt"; printf 'right\n' > "$P/b.txt"; start "$P/a.txt" "$P/b.txt"
+keys ctrl+backslash wait:0.1 type:1 click:100,60 up type:2 click:700,60 up type:3 ctrl+alt+s wait:0.3
+is "the left half" "$P/a.txt" $'left2'
+is "the right half" "$P/b.txt" $'1right3'
+keys ctrl+w type:4 ctrl+s wait:0.3
+is "closing the right one leaves the left" "$P/a.txt" $'left24'
+ends ctrl+q
+
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
 keys type:kept wait:1.4; kill -9 $Q; wait $Q 2>/dev/null
 is "not saved yet" "$P/a.txt" sun

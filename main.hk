@@ -90,6 +90,7 @@ struct App {
     py       i64
     watcher  watch.Watcher
     target   string // the file or folder the bar's answer is for
+    looks    i64    // pictures drawn, for Page.seen
     old      string // the name to rename
     boxing   bool   // a rectangle is dragged, from there
     boxLine  i64
@@ -145,7 +146,7 @@ func (a mut App) open(name string) {
         a.view.note = fmt.Sprintf("Not opened: %v", err)
         return
     }
-    let page = Page{ ed: edit.New(doc), file: file, disk: disk, honk: isHonk(file), told: -1 }
+    let page = Page{ half: a.view.pages[a.view.at].half, ed: edit.New(doc), file: file, disk: disk, honk: isHonk(file), told: -1 }
     // an untouched text without a file makes room
     let at = a.view.at
     if a.view.pages[at].file == "" && !a.view.pages[at].ed.Changed() && a.view.pages[at].ed.Doc.Len() == 0 {
@@ -559,7 +560,7 @@ func (a mut App) rest() {
         return
     }
     a.resting = false
-    if a.view.prompt != "" || a.view.menu.open || a.dragging || a.u.At(f64(a.mx), f64(a.my)).Id != "text" {
+    if a.view.prompt != "" || a.view.menu.open || a.dragging || a.u.At(f64(a.mx), f64(a.my)).Id != "text" || a.view.shown(a.u.At(f64(a.mx), f64(a.my)).Row) != a.view.at {
         return
     }
     let at, word = a.view.under(a.mx, a.my)
@@ -651,9 +652,13 @@ func (a mut App) closeTab(i i64) {
         a.view.pages[0] = blank()
         return
     }
+    let half = a.view.pages[a.view.at].half
     slices.Delete(mut a.view.pages, i, i + 1)
     if a.view.at > i || a.view.at == len(a.view.pages) {
         a.view.at--
+    }
+    if a.view.pages[a.view.at].half != half {
+        a.view.at = a.view.shown(half) // the keys stay in their half, while it has a text
     }
 }
 
@@ -840,8 +845,10 @@ func (a mut App) command(sym i64, shift bool) bool {
             a.bar("Save as: ", clone(a.view.pages[a.view.at].file))
         }
         'n' {
+            let half = a.view.pages[a.view.at].half
             append(mut a.view.pages, blank())
             a.view.at = len(a.view.pages) - 1
+            a.view.pages[a.view.at].half = half
         }
         'w' {
             a.closeTab(a.view.at)
@@ -863,6 +870,13 @@ func (a mut App) command(sym i64, shift bool) bool {
             a.view.files = tree.Names(names)
             a.bar(Commands, "")
             a.choose()
+        }
+        '\\' {
+            let half = a.view.pages[a.view.at].half
+            a.view.pages[a.view.at].half = 1 - half
+        }
+        'M' {
+            a.view.map = !a.view.map
         }
         'm' {
             let _, at = a.view.brackets()
@@ -1563,7 +1577,7 @@ func (a mut App) noticed() {
         if doc.Len() > 1 << 22 {
             // a big one without the undo, which would keep each old text
             a.forget(i)
-            a.view.pages[i] = Page{ ed: edit.New(doc), file: file, honk: isHonk(file), told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
+            a.view.pages[i] = Page{ half: a.view.pages[i].half, seen: a.view.pages[i].seen, ed: edit.New(doc), file: file, honk: isHonk(file), told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
         } else {
             a.view.pages[i].ed.Rewrite(doc.Get(0, doc.Len()))
             a.view.pages[i].ed.Saved()
@@ -1623,6 +1637,13 @@ func (a mut App) press(x i64, y i64, mods i64) {
             return
         }
         "text" {
+            a.view.at = a.view.shown(hit.Row)
+        }
+        "map" {
+            a.view.at = a.view.shown(hit.Row)
+            let line = a.view.mapTop(a.view.room()) + i64((f64(y) - a.view.y0()) / SmallLine)
+            a.view.pages[a.view.at].goal = f64(line) * a.view.lineH - a.view.room() / 2.0
+            return
         }
         else {
             return
@@ -1666,8 +1687,8 @@ func (a mut App) take(e x11.Event) {
                 "tree" {
                     a.view.side += by
                 }
-                "text" {
-                    a.view.pages[a.view.at].goal += by
+                "text", "map" {
+                    a.view.pages[a.view.shown(a.u.At(f64(x), f64(y)).Row)].goal += by
                 }
                 else {
                 }
@@ -1699,6 +1720,7 @@ func (a mut App) take(e x11.Event) {
             a.view.menu.open = false
             let hit = a.u.At(f64(x), f64(y))
             if hit.Id == "text" && a.view.prompt == "" && mods & x11.Shift != 0 {
+                a.view.at = a.view.shown(hit.Row)
                 a.boxLine, a.boxCol = a.view.spot(x, y)
                 a.boxing = true
                 a.dragging = true
@@ -1757,7 +1779,7 @@ func main() error {
     let title = "goosedit"
     let u, ?uerr = ui.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = u.Win.Handles()
-    let view = View{ pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
+    let view = View{ map: true, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
     let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title }
     for name in args[1:] {
         let info, serr = os.Stat(name)
@@ -1829,7 +1851,16 @@ func main() error {
         }
         a.view.pages[at].goal = max(min(a.view.pages[at].goal, a.view.end()), 0.0)
         let now = time.Now()
-        let still = a.view.move(min(now.Sub(last).Seconds(), 0.05))
+        let dt = min(now.Sub(last).Seconds(), 0.05)
+        let mut still = a.view.move(dt)
+        a.looks++
+        a.view.pages[at].seen = a.looks
+        if a.view.split() {
+            a.view.at = a.view.shown(1 - a.view.pages[at].half)
+            a.view.pages[a.view.at].goal = max(min(a.view.pages[a.view.at].goal, a.view.end()), 0.0)
+            still = a.view.move(dt) && still
+            a.view.at = at
+        }
         last = now
         let whole = a.view.build(mut a.u)
         let took = time.Since(now)
