@@ -1,0 +1,136 @@
+// Package run runs a program and gives what it writes, line by line.
+module run
+
+import "bytes"
+import "fmt"
+import "os"
+import "os/exec"
+import "path/filepath"
+import "strconv"
+import "strings"
+import "thread"
+
+// Line is a line a program wrote.
+struct Line {
+    Text []u8
+    File string // the file it names, "" for none
+    Line i64    // from 0
+    Col  i64    // in characters
+}
+
+enum Report {
+    Lines([]Line)
+    Ended(string) // how: "" when all went well
+}
+
+// Job is a running program.
+struct Job {
+    Reports chan Report
+    pid     i64
+}
+
+let widest = 4096
+
+// Start runs args in dir; files are named from there, or from one of dirs.
+// After wake there are reports.
+func Start(args []string, dir string, dirs []string, wake own func()) (Job, error) {
+    // in a session of its own, for Stop to reach what it starts; both outputs in one
+    let mut c = exec.Command("setsid", "sh", "-c", `exec "$0" "$@" 2>&1`)
+    append(mut c.Args, clone(args)...)
+    c.Dir = dir
+    let out, ?oerr = c.StdoutPipe()
+    let ?err = c.Start()
+    let j = Job{ Reports: make(chan Report, 16), pid: c.Process.Pid }
+    let mut all = []string{dir}
+    append(mut all, clone(dirs)...)
+    thread.Spawn(listen(c, out, all, j.Reports, wake))
+    return j, error.No
+}
+
+// Stop ends the program, and what it started.
+func (j Job) Stop() {
+    let _ = exec.Command("kill", "-KILL", "--", fmt.Sprintf("-%v", j.pid)).Run()
+}
+
+func listen(c own exec.Cmd, out own os.File, dirs own []string, reports chan Report, wake own func()) {
+    let mut cmd = c
+    let mut from = out
+    let mut buf = make([]u8, 65536)
+    let mut rest []u8
+    for {
+        let got, err = from.Read(mut buf)
+        let n = max(got, 0)
+        let mut lines []Line
+        let mut at = 0
+        for {
+            let k = bytes.IndexByte(buf[at:n], '\n')
+            if k < 0 {
+                break
+            }
+            append(mut rest, buf[at:at + k]...)
+            append(mut lines, parse(rest, dirs))
+            truncate(mut rest, 0)
+            at += k + 1
+        }
+        append(mut rest, buf[at:n]...)
+        if len(rest) > widest || (n == 0 || err != error.No) && len(rest) > 0 {
+            append(mut lines, parse(rest, dirs))
+            truncate(mut rest, 0)
+        }
+        if len(lines) > 0 {
+            send(reports, Report.Lines(lines))
+            wake()
+        }
+        if n == 0 || err != error.No {
+            break
+        }
+    }
+    let mut how = ""
+    let err = cmd.Wait()
+    if err != error.No {
+        how = fmt.Sprintf("%v", err)
+    }
+    send(reports, Report.Ended(how))
+    wake()
+}
+
+// parse finds the first place named in b, file:line or file:line:column, when
+// there is such a file.
+func parse(b []u8, dirs []string) Line {
+    let text = clone(bytes.TrimRight(b[:min(len(b), widest)], "\r"))
+    let mut l = Line{ Text: text }
+    let s, err = string(l.Text)
+    if err != error.No {
+        return l
+    }
+    for word in strings.Fields(s) {
+        let parts = strings.Split(strings.Trim(word, "()[],;'\""), ":")
+        if len(parts) < 2 || parts[0] == "" {
+            continue
+        }
+        let line, lerr = strconv.ParseInt(parts[1], 10)
+        if lerr != error.No || line < 1 {
+            continue
+        }
+        for d in dirs {
+            let mut file = clone(parts[0])
+            if !filepath.IsAbs(file) {
+                file = filepath.Join(d, file)
+            }
+            let info, serr = os.Stat(file)
+            if serr != error.No || !info.Mode().IsRegular() {
+                continue
+            }
+            l.File = file
+            l.Line = line - 1
+            if len(parts) > 2 {
+                let col, cerr = strconv.ParseInt(parts[2], 10)
+                if cerr == error.No && col > 0 {
+                    l.Col = col - 1
+                }
+            }
+            return l
+        }
+    }
+    return l
+}

@@ -62,6 +62,11 @@ if [ -n "$GOOSEDIT_HONK" ]; then
   start "$P/main.hk"; sleep 1
   keys ctrl+g type:6 Return End type:fmt.Printl wait:1.5 Tab ctrl+s wait:0.3
   is "a name offered and taken" "$P/main.hk" $'module main\n\nimport "fmt"\n\nfunc main() {\n    fmt.Println\n}'
+  printf 'module lib\n\nfunc Two() i64 {\n    return 2\n}\n' > "$P/sub/lib.hk"
+  printf 'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xs[sub.Two()])\n}\n' > "$P/main.hk"
+  sed -i 's/module lib/module sub/' "$P/sub/lib.hk"
+  sleep 1.3; keys F5 wait:3 F4 wait:0.1 type:Z ctrl+s wait:0.3
+  is "F5, and F4 goes to where it panicked" "$P/main.hk" $'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xsZ[sub.Two()])\n}'
   ends ctrl+q
 fi
 grep -v '^$' "$W/log" && fail=1

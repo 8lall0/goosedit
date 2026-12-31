@@ -1,0 +1,59 @@
+module run
+
+import "os"
+import "path/filepath"
+import "strings"
+import "testing"
+import "time"
+
+func all(j Job) ([]Line, string) {
+    let mut out []Line
+    for {
+        let r, _ = recv(j.Reports)
+        match r {
+            Report.Lines(ls) {
+                for l in ls {
+                    append(mut out, clone(l))
+                }
+            }
+            Report.Ended(how) {
+                return out, clone(how)
+            }
+        }
+    }
+}
+
+func TestRun(t mut testing.T) {
+    let dir = t.TempDir()
+    let _ = os.MkdirAll(filepath.Join(dir, "sub"))
+    let _ = os.WriteFile(filepath.Join(dir, "sub/a.hk"), []u8("x"))
+    let j, err = Start([]string{"sh", "-c", "echo 'one 12:30 none.hk:3'; echo '  at a.hk:9:28' >&2; echo 'sub/a.hk:2: bad'; printf 'end é'; exit 3"}, dir, []string{filepath.Join(dir, "sub")}, func() {})
+    if err != error.No {
+        t.Fatalf("%v", err)
+    }
+    let ls, how = all(j)
+    let file = filepath.Join(dir, "sub/a.hk")
+    if len(ls) != 4 || how == "" || ls[0].File != "" || ls[1].File != file || ls[1].Line != 8 || ls[1].Col != 27 || ls[2].File != file || ls[2].Line != 1 || len(ls[3].Text) != 6 {
+        t.Errorf("%v %v", ls, how)
+    }
+}
+
+func TestStop(t mut testing.T) {
+    let start = time.Now()
+    // a program that starts another, which holds the output open
+    let j, err = Start([]string{"sh", "-c", "yes " + strings.Repeat("y", 9000) + " & sleep 30; wait"}, t.TempDir(), []string{}, func() {})
+    if err != error.No {
+        t.Fatalf("%v", err)
+    }
+    let _r, _ = recv(j.Reports)
+    j.Stop()
+    let ls, how = all(j)
+    if how == "" || time.Since(start) > 10 * time.Second {
+        t.Errorf("%v", how)
+    }
+    for l in ls {
+        if len(l.Text) > widest {
+            t.Errorf("a line of %v", len(l.Text))
+        }
+    }
+}

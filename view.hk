@@ -3,11 +3,9 @@ module main
 
 import "bytes"
 import "edit"
-import "fmt"
 import "math"
 import "path/filepath"
 import "problems"
-import "search"
 import "strings"
 import "time"
 import "syntax"
@@ -62,14 +60,26 @@ func (p Page) title() string {
     return filepath.Base(p.file)
 }
 
-// Panel is the list under the text: where something was found.
+// Row is a line of the panel, and the place it is about.
+struct Row {
+    place string // shown before the text
+    text  []u8
+    file  string // "" for no place
+    line  i64
+    at    i64  // the byte in the line,
+    chars bool // or the character
+}
+
+// Panel is the list under the text: where something was found, or what a
+// program wrote.
 struct Panel {
-    open  bool
-    title string
-    hits  []search.Hit
-    what  string // that was looked for
-    pick  i64    // the hit gone to last, -1 for none
-    at    f64    // how far the list is scrolled
+    open   bool
+    title  string
+    rows   []Row
+    what   string // that was looked for
+    pick   i64    // the row gone to last, -1 for none
+    at     f64    // how far the list is scrolled
+    follow bool   // it stays at the end
 }
 
 // Menu is what the right button offers for a line of the sidebar.
@@ -622,13 +632,22 @@ func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
     let head = r.Top(v.lineH + 4.0)
     u.Fill(head, ui.Now)
     u.Text([]u8(v.panel.title), head.X + ui.Pad, head.Y + 2.0, head.X + head.W - ui.Pad, ui.Ink)
-    let l = u.List("hit", r, len(v.panel.hits), v.lineH, mut v.panel.at)
+    if v.panel.follow {
+        v.panel.at = f64(len(v.panel.rows)) * v.lineH
+    }
+    let l = u.List("hit", r, len(v.panel.rows), v.lineH, mut v.panel.at)
     for i in l.First..l.Last {
         let row = u.Row(l, i, i == v.panel.pick)
-        let hit = clone(v.panel.hits[i])
-        let place = []u8(fmt.Sprintf("%v:%v", hit.Path, hit.Line + 1))
-        u.Text(place, row.X + ui.Pad, row.Y, row.X + row.W, Type)
-        u.Text([]u8(hit.Text), row.X + ui.Pad + f64(edit.Width(place) + 2) * v.cell, row.Y, row.X + row.W, ui.Ink)
+        let place = []u8(v.panel.rows[i].place)
+        let mut x = row.X + ui.Pad
+        let mut ink = ui.Ink
+        if len(place) > 0 {
+            u.Text(place, x, row.Y, row.X + row.W, Type)
+            x += f64(edit.Width(place) + 2) * v.cell
+        } else if v.panel.rows[i].file != "" {
+            ink = Type
+        }
+        u.Text(v.panel.rows[i].text, x, row.Y, row.X + row.W, ink)
     }
     u.EndList(l)
 }

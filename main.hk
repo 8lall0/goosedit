@@ -3,6 +3,7 @@ module main
 
 import "edit"
 import "encoding/json"
+import "bytes"
 import "errors"
 import "files"
 import "fmt"
@@ -13,6 +14,7 @@ import "os/signal"
 import "path/filepath"
 import "keep"
 import "problems"
+import "run"
 import "search"
 import "slices"
 import "strconv"
@@ -22,6 +24,7 @@ import "thread"
 import "time"
 import "tree"
 import "ui"
+import "unicode/utf8"
 import "watch"
 import "x11"
 
@@ -54,6 +57,7 @@ struct Spot {
 // Found is the answer to a search in the folder.
 struct Found {
     number i64
+    dir    string
     hits   []search.Hit
 }
 
@@ -61,7 +65,7 @@ let mostHits = 1000
 
 func look(dir string, open own map[string][]u8, what string, number i64, to chan Found, wake own func()) {
     let hits = search.In(dir, tree.Paths(dir), open, []u8(what), mostHits)
-    send(to, Found{ number: number, hits: hits })
+    send(to, Found{ number: number, dir: dir, hits: hits })
     wake()
 }
 
@@ -85,7 +89,10 @@ struct App {
     px       i64
     py       i64
     watcher  watch.Watcher
-    target   string          // the file or folder the bar's answer is for
+    target   string    // the file or folder the bar's answer is for
+    jobs     []run.Job // the running program, if there is one
+    running  string    // what it is
+    began    time.Time
     finds    chan Found      // the answers to searches in the folder
     finding  i64             // the number of the last one asked for
     been     []Spot          // where definitions were asked for
@@ -744,11 +751,24 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             }
             a.view.pages[a.view.at].ed.Single()
         }
+        x11.F5 {
+            a.stop()
+            if extend {
+                a.view.panel.title = "Stopped   (Escape closes)"
+            } else {
+                a.run(false)
+            }
+            return
+        }
+        x11.F6 {
+            a.run(true)
+            return
+        }
         x11.F4 {
             if extend {
-                a.goHit(a.view.panel.pick - 1)
+                a.step(-1)
             } else {
-                a.goHit(a.view.panel.pick + 1)
+                a.step(1)
             }
             return
         }
@@ -974,6 +994,7 @@ func (a mut App) everywhere(what string) {
             open.set(clone(p.file[len(dir) + 1:]), p.ed.Doc.Get(0, p.ed.Doc.Len()))
         }
     }
+    a.stop()
     a.finding++
     a.view.panel = Panel{ open: true, title: "Looking for " + what + "...", what: what, pick: -1 }
     a.view.show()
@@ -996,26 +1017,170 @@ func (a mut App) found() {
                 title = "The first " + title
             }
             a.view.panel.title = title
-            a.view.panel.hits = clone(f.hits)
+            for h in f.hits {
+                append(mut a.view.panel.rows, Row{ place: fmt.Sprintf("%v:%v", h.Path, h.Line + 1), text: []u8(h.Text), file: filepath.Join(f.dir, h.Path), line: h.Line, at: h.At })
+            }
         }
         else {
         }
     }
 }
 
-// goHit goes to the ith hit.
+// step goes to the next row of the panel that has a place, or with -1 the one
+// before.
+func (a mut App) step(by i64) {
+    let mut i = max(a.view.panel.pick + by, 0)
+    for i < len(a.view.panel.rows) {
+        if a.view.panel.rows[i].file != "" {
+            a.goHit(i)
+            return
+        }
+        i += by
+        if i < 0 {
+            return
+        }
+    }
+}
+
+// goHit goes to the place of the panel's ith row.
 func (a mut App) goHit(i i64) {
-    if i < 0 || i >= len(a.view.panel.hits) || len(a.view.tree.Entries) == 0 {
+    if i < 0 || i >= len(a.view.panel.rows) || a.view.panel.rows[i].file == "" {
         return
     }
     a.view.panel.pick = i
+    a.view.panel.follow = false
     ui.Follow(i, a.view.lineH, max(a.view.panelH() - a.view.lineH - 4.0, a.view.lineH), mut a.view.panel.at)
-    let hit = clone(a.view.panel.hits[i])
-    a.open(filepath.Join(a.view.tree.Entries[0].Path, hit.Path))
-    let at = a.view.pages[a.view.at].ed.Doc.Start(hit.Line) + hit.At
+    let hit = clone(a.view.panel.rows[i])
+    append(mut a.been, a.spot())
+    a.open(hit.file)
+    if a.view.pages[a.view.at].file != hit.file {
+        return
+    }
+    let mut at = hit.at
+    if hit.chars {
+        let line = a.view.pages[a.view.at].ed.Doc.Line(hit.line, 65536)
+        at = 0
+        for _ in 0..hit.at {
+            if at < len(line) {
+                let _, n = utf8.DecodeRune(line[at:])
+                at += n
+            }
+        }
+    }
+    at += a.view.pages[a.view.at].ed.Doc.Start(hit.line)
     let len0 = a.view.pages[a.view.at].ed.Doc.Len()
     a.view.pages[a.view.at].ed.Select(min(at, len0), min(at + len(a.view.panel.what), len0))
     a.view.show()
+}
+
+// run runs the Honk program the text is in, or with test its folder's tests;
+// what is written shows in the panel.
+func (a mut App) run(test bool) {
+    let file = clone(a.view.pages[a.view.at].file)
+    if !isHonk(file) {
+        a.view.note = "Only Honk programs run: this is not a saved Honk file"
+        return
+    }
+    // the program on the disk is what runs
+    let at = a.view.at
+    for i in 0..len(a.view.pages) {
+        if a.view.pages[i].file != "" && a.view.pages[i].ed.Changed() {
+            a.view.at = i
+            a.save()
+            if a.view.pages[i].ed.Changed() {
+                return // it says why
+            }
+        }
+    }
+    a.view.at = at
+    a.stop()
+    let here = filepath.Dir(file)
+    let mut root = clone(here)
+    for watch.At(filepath.Join(root, "honk.mod")) == 0 && filepath.Dir(root) != root {
+        root = filepath.Dir(root)
+    }
+    if watch.At(filepath.Join(root, "honk.mod")) == 0 {
+        root = clone(here)
+    }
+    let mut args = []string{honkName(), "run"}
+    let mut what = "The program"
+    if test {
+        args[1] = "test"
+        what = "The tests"
+        if here != root {
+            append(mut args, "./" + here[len(root) + 1:])
+        }
+    } else if here != root && a.hasMain() {
+        append(mut args, "./" + here[len(root) + 1:])
+    }
+    a.view.panel = Panel{ open: true, title: what + "   (Shift+F5 stops, F4 the next place, Escape closes)", pick: -1, follow: true }
+    a.finding++ // a search still going on is no longer waited for
+    a.running = what
+    a.began = time.Now()
+    let conn, id = a.u.Win.Handles()
+    let job, err = run.Start(args, root, []string{here}, func() { x11.Wake(conn, u32(id)) })
+    if err != error.No {
+        a.view.panel.title = fmt.Sprintf("Not started: %v", err)
+        return
+    }
+    a.jobs = []run.Job{job}
+}
+
+// hasMain reports whether the text is of a program, not of a module it uses.
+func (a App) hasMain() bool {
+    for i in 0..min(a.view.pages[a.view.at].ed.Doc.Lines(), 200) {
+        let line = a.view.pages[a.view.at].ed.Doc.Line(i, 200)
+        if bytes.HasPrefix(line, []u8("module ")) {
+            return bytes.Equal(bytes.TrimSpace(line), []u8("module main"))
+        }
+    }
+    return false
+}
+
+func (a mut App) stop() {
+    for j in a.jobs {
+        j.Stop()
+    }
+    truncate(mut a.jobs, 0)
+}
+
+let mostRows = 20000
+
+// output takes over what the running program wrote.
+func (a mut App) output() {
+    for _ in 0..16 {
+        if len(a.jobs) == 0 {
+            return
+        }
+        select {
+            let r, _ = recv(a.jobs[0].Reports) {
+                match r {
+                    run.Report.Lines(ls) {
+                        for l in ls {
+                            append(mut a.view.panel.rows, Row{ text: clone(l.Text), file: clone(l.File), line: l.Line, at: l.Col, chars: true })
+                        }
+                        let over = len(a.view.panel.rows) - mostRows
+                        if over > mostRows / 4 {
+                            slices.Delete(mut a.view.panel.rows, 0, over)
+                            a.view.panel.pick = max(a.view.panel.pick - over, -1)
+                        }
+                    }
+                    run.Report.Ended(how) {
+                        let took = time.Since(a.began).Seconds()
+                        if how == "" {
+                            a.view.panel.title = fmt.Sprintf("%v ended well after %.1f s   (Escape closes)", a.running, took)
+                        } else {
+                            a.view.panel.title = fmt.Sprintf("%v failed after %.1f s: %v   (F4 the next place, Escape closes)", a.running, took, how)
+                        }
+                        truncate(mut a.jobs, 0)
+                    }
+                }
+            }
+            else {
+                return
+            }
+        }
+    }
 }
 
 // entry opens a file of the sidebar, or opens or closes a folder.
@@ -1246,6 +1411,7 @@ func (a mut App) take(e x11.Event) {
             match a.u.At(f64(x), f64(y)).Id {
                 "hit" {
                     a.view.panel.at += by
+                    a.view.panel.follow = by > 0.0 && a.view.panel.at + a.view.panelH() >= f64(len(a.view.panel.rows)) * a.view.lineH
                 }
                 "tree" {
                     a.view.side += by
@@ -1386,6 +1552,7 @@ func main() error {
             a.tell()
         }
         a.found()
+        a.output()
         a.noticed()
         let at = a.view.at
         if trip > 0 {
@@ -1414,6 +1581,7 @@ func main() error {
             return error.No
         }
     }
+    a.stop()
     if len(a.keeper) > 0 {
         a.keep()
         a.keeper[0].End()
