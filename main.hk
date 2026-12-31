@@ -16,6 +16,7 @@ import "problems"
 import "slices"
 import "strings"
 import "text"
+import "thread"
 import "time"
 import "tree"
 import "unicode/utf8"
@@ -50,6 +51,22 @@ func fontFile() ([]u8, error) {
     let out, ?err = exec.Command("fc-match", "-f", "%{file}", "monospace:fontformat=TrueType").Output()
     let name, ?serr = string(out)
     return os.ReadFile(strings.TrimSpace(name))
+}
+
+// Loaded is the font, or why there is none.
+struct Loaded {
+    font font.Font
+    err  error
+}
+
+func loadFont(to chan Loaded) {
+    let data, err = fontFile()
+    if err != error.No {
+        send(to, Loaded{ err: err })
+        return
+    }
+    let f, perr = font.Parse(data)
+    send(to, Loaded{ font: f, err: perr })
 }
 
 // App is the editor and its window.
@@ -657,12 +674,16 @@ func main() error {
     // writing to a honk lsp that ended must not end goosedit, with its texts
     let _pipes = signal.Notify(make(chan os.Signal, 1), signal.SIGPIPE)
     let stats = os.Getenv("GOOSEDIT_STATS") != ""
-    let data, ?ferr = fontFile()
-    let f, ?perr = font.Parse(data)
+    // the font is looked for while the GPU starts: each takes a while
+    let fonts = make(chan Loaded, 1)
+    thread.Spawn(loadFont(fonts))
     let title = "goosedit"
     let win, ?werr = x11.Open(title, 1100, 760)
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
+    let mut loaded, _ = recv(fonts)
+    let ?ferr = loaded.err
+    let f = take(mut loaded.font)
     let scale = FontSize / f64(f.Units)
     let asc = f64(f.Ascent) * scale
     let tall = asc - f64(f.Descent - f.LineGap) * scale
