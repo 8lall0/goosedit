@@ -1,0 +1,155 @@
+module edit
+
+import "bytes"
+import "slices"
+import "strings"
+
+// Changes to whole lines, and to the case of letters.
+
+// runs are the selected lines, as the first and last of each group of lines
+// one after the other.
+func (e Editor) runs() [][2]i64 {
+    let mut out [][2]i64
+    for i in e.lines() {
+        if len(out) > 0 && out[len(out) - 1][1] == i - 1 {
+            out[len(out) - 1][1] = i
+        } else {
+            append(mut out, [2]i64{i, i})
+        }
+    }
+    return out
+}
+
+// MoveLines moves the selected lines over the one above, or under the one
+// below. Those at the text's edge stay.
+func (e mut Editor) MoveLines(up bool) {
+    let mut changes []change
+    let mut shifts [][3]i64 // of the places from, to (included): by
+    for r in e.runs() {
+        let mut other = r[1] + 1
+        if up {
+            other = r[0] - 1
+        }
+        if other < 0 || other >= e.Doc.Lines() {
+            return
+        }
+        let top = min(r[0], other)
+        let middle = max(r[0], other) // the first line of the second part
+        let bottom = max(r[1], other)
+        let one = e.Doc.Get(e.Doc.Start(top), e.Doc.End(middle - 1))
+        let between = e.Doc.Get(e.Doc.End(middle - 1), e.Doc.Start(middle))
+        let two = e.Doc.Get(e.Doc.Start(middle), e.Doc.End(bottom))
+        append(mut changes, change{ at: e.Doc.Start(top), old: slices.Concat(one, between, two), new: slices.Concat(two, between, one) })
+        let mut by = len(two) + len(between)
+        if up {
+            by = -len(one) - len(between)
+        }
+        append(mut shifts, [3]i64{e.Doc.Start(r[0]), e.Doc.End(r[1]), by})
+    }
+    let mut sels []Sel
+    for s in e.Sels {
+        let mut t = s
+        for k in shifts {
+            if s.From() >= k[0] && s.From() <= k[1] {
+                // (a selection of whole lines ends at the start of the next)
+                t.Anchor = max(s.Anchor + k[2], 0)
+                t.Head = max(s.Head + k[2], 0)
+            }
+        }
+        append(mut sels, t)
+    }
+    e.apply(changes, false)
+    for i in 0..len(sels) {
+        sels[i].Anchor = min(sels[i].Anchor, e.Doc.Len())
+        sels[i].Head = min(sels[i].Head, e.Doc.Len())
+    }
+    e.done[len(e.done) - 1].after = clone(sels)
+    e.Sels = sels
+}
+
+// DeleteLines removes the selected lines.
+func (e mut Editor) DeleteLines() {
+    let mut changes []change
+    for r in e.runs() {
+        let mut from = e.Doc.Start(r[0])
+        let mut to = e.Doc.Len()
+        if r[1] + 1 < e.Doc.Lines() {
+            to = e.Doc.Start(r[1] + 1)
+        } else if r[0] > 0 {
+            from = e.Doc.End(r[0] - 1) // the last one: with the line end before it
+        }
+        append(mut changes, change{ at: from, old: e.Doc.Get(from, to) })
+    }
+    e.keep(changes)
+}
+
+// Duplicate repeats what is selected after it, or the caret's line under it.
+func (e mut Editor) Duplicate() {
+    let mut changes []change
+    for s in e.Sels {
+        let mut at = s.From()
+        let mut what = e.Doc.Get(s.From(), s.To())
+        if s.Anchor == s.Head {
+            let line = e.Doc.LineOf(s.Head)
+            at = e.Doc.Start(line)
+            what = slices.Concat(e.Doc.Get(at, e.Doc.End(line)), []u8("\n"))
+        }
+        // (before it, for the carets to go to the second)
+        append(mut changes, change{ at: at, new: what })
+    }
+    e.keep(changes)
+}
+
+// JoinLines makes the selected lines one, or the caret's and the next.
+func (e mut Editor) JoinLines() {
+    let mut changes []change
+    for r in e.runs() {
+        for i in r[0]..max(r[1], r[0] + 1) {
+            if i + 1 >= e.Doc.Lines() {
+                break
+            }
+            let next = e.Doc.Get(e.Doc.Start(i + 1), e.Doc.End(i + 1))
+            let from = e.Doc.End(i)
+            let to = e.Doc.Start(i + 1) + blanks(next)
+            let mut with = []u8(" ")
+            if blanks(next) == len(next) || from == e.Doc.Start(i) {
+                with = []u8("")
+            }
+            append(mut changes, change{ at: from, old: e.Doc.Get(from, to), new: with })
+        }
+    }
+    e.keep(changes)
+}
+
+// Case writes what is selected, or the words at the carets, in upper or lower
+// case.
+func (e mut Editor) Case(upper bool) {
+    for s in e.Sels {
+        if s.Anchor == s.Head {
+            e.Next() // the words
+            break
+        }
+    }
+    let mut changes []change
+    let mut sels []Sel // the same words, however long they are now
+    let mut shift = 0
+    for s in e.Sels {
+        let old = e.Doc.Get(s.From(), s.To())
+        let t, err = string(old)
+        let mut new = strings.ToLower(t)
+        if upper {
+            new = strings.ToUpper(t)
+        }
+        let from = s.From() + shift
+        if err == error.No && !bytes.Equal([]u8(new), old) {
+            shift += len(new) - len(old)
+            append(mut changes, change{ at: s.From(), old: old, new: []u8(new) })
+        }
+        append(mut sels, Sel{ Anchor: from, Head: s.To() + shift, want: -1 })
+    }
+    if len(changes) > 0 {
+        e.apply(changes, false)
+        e.done[len(e.done) - 1].after = clone(sels)
+        e.Sels = sels
+    }
+}

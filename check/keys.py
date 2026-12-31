@@ -3,7 +3,7 @@
 TITLE, and to no other. An event is a key's X11 name with the modifiers before
 it (ctrl+shift+Left), type:TEXT (letters, digits, spaces and points), click:X,Y, menu:X,Y (the right button), move:X,Y, button:N,
 drag:X,Y, up, wait:SECONDS, or id, which prints the window's number."""
-import ctypes as C, sys, time
+import ctypes as C, os, sys, time
 X = C.CDLL('libX11.so.6')
 X.XOpenDisplay.restype = C.c_void_p
 for f in ('XDefaultRootWindow', 'XStringToKeysym'): getattr(X, f).restype = C.c_ulong
@@ -45,5 +45,5 @@ for a in sys.argv[2:]:
     elif a.startswith('button:'): send(4, int(v), 0, 600, 300)  # 4 to 7: the wheel
     elif a.startswith('drag:'): x, y = map(int, v.split(',')); send(6, 0, 0x100, x, y)
     elif a == 'up': send(5, 1)
-    elif a.startswith('wait:'): time.sleep(float(v))
+    elif a.startswith('wait:'): time.sleep(float(v) * float(os.environ.get('GOOSEDIT_SLOW', 1)))
     else: key(a)

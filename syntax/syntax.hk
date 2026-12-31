@@ -1,6 +1,8 @@
 // Package syntax finds the words to color in a line of Honk.
 module syntax
 
+import "strings"
+
 // Kind is what a piece of text is.
 enum Kind {
     Plain
@@ -264,4 +266,34 @@ func prose(b []u8, state u8, out mut []Span) u8 {
         append(mut out, Span{ From: from, To: i, Kind: kind })
     }
     return Code
+}
+
+let declares = " func struct enum interface type class def fn function trait impl module namespace fun object record sub proc "
+let before = " pub export default static async public private protected abstract final open data sealed inline extern const unsafe local "
+
+// Symbol is what a line declares, "" for nothing: a heading in Markdown,
+// elsewhere the line up to its {.
+// shortcut: found by the first words alone, so C's functions are not seen
+func Symbol(lang i64, line []u8) string {
+    let s, err = string(line[:min(len(line), 300)])
+    if err != error.No || lang == NoLang {
+        return ""
+    }
+    if lang == Markdown {
+        if strings.HasPrefix(strings.TrimLeft(s, "#"), " ") && s[0] == '#' {
+            return strings.TrimSpace(s)
+        }
+        return ""
+    }
+    for w in strings.Fields(s) {
+        if strings.Contains(before, " " + w + " ") || strings.HasPrefix(w, "pub(") {
+            continue
+        }
+        if !strings.Contains(declares, " " + w + " ") {
+            return ""
+        }
+        break
+    }
+    let head, _, _ = strings.Cut(s, "{")
+    return strings.TrimRight(strings.TrimSpace(head), ":")
 }

@@ -64,3 +64,11 @@ func TestLangs(t mut testing.T) {
         t.Errorf("fences")
     }
 }
+
+func TestSymbol(t mut testing.T) {
+    let rust = Of("a.rs", []u8(""))
+    if Symbol(Honk, []u8("func (e mut Editor) Case(upper bool) {")) != "func (e mut Editor) Case(upper bool)" || Symbol(Honk, []u8("    functions()")) != "" ||
+        Symbol(rust, []u8("    pub fn go(x: i32) -> u8 {")) != "pub fn go(x: i32) -> u8" || Symbol(Markdown, []u8("## Two")) != "## Two" || Symbol(Markdown, []u8("#no")) != "" || Symbol(Honk, []u8("")) != "" {
+        t.Errorf("%q %q", Symbol(rust, []u8("    pub fn go(x: i32) -> u8 {")), Symbol(Markdown, []u8("## Two")))
+    }
+}

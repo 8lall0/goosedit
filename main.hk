@@ -90,10 +90,12 @@ struct App {
     px       i64
     py       i64
     watcher  watch.Watcher
-    target   string // the file or folder the bar's answer is for
-    looks    i64    // pictures drawn, for Page.seen
-    old      string // the name to rename
-    boxing   bool   // a rectangle is dragged, from there
+    target   string         // the file or folder the bar's answer is for
+    looks    i64            // pictures drawn, for Page.seen
+    old      string         // the name to rename
+    declares []string       // what Ctrl+R offers
+    declared map[string]i64 // the lines of what Ctrl+R offers
+    boxing   bool           // a rectangle is dragged, from there
     boxLine  i64
     boxCol   i64
     mx       i64 // the mouse
@@ -880,6 +882,24 @@ func (a mut App) command(sym i64, shift bool) bool {
             let half = a.view.pages[a.view.at].half
             a.view.pages[a.view.at].half = 1 - half
         }
+        'D' {
+            a.view.pages[a.view.at].ed.Duplicate()
+            a.view.show()
+        }
+        'K' {
+            a.view.pages[a.view.at].ed.DeleteLines()
+            a.view.show()
+        }
+        'j' {
+            a.view.pages[a.view.at].ed.JoinLines()
+            a.view.show()
+        }
+        'u', 'U' {
+            a.view.pages[a.view.at].ed.Case(sym == 'U')
+        }
+        'r' {
+            a.symbols()
+        }
         'M' {
             a.view.map = !a.view.map
         }
@@ -911,6 +931,29 @@ func (a mut App) command(sym i64, shift bool) bool {
     return true
 }
 
+// symbols offers the declarations of the text shown.
+func (a mut App) symbols() {
+    a.declared = map[string]i64{}
+    let at = a.view.at
+    let mut names []string
+    let n = a.view.pages[at].ed.Doc.Lines()
+    for i in 0..n {
+        let name = syntax.Symbol(a.view.pages[at].lang, a.view.pages[at].ed.Doc.Line(i, 300))
+        if name != "" && !a.declared.has(name) {
+            a.declared.set(name, i)
+            append(mut names, name)
+        }
+    }
+    if len(names) == 0 {
+        a.view.note = "No declarations are found in this text"
+        return
+    }
+    a.view.files = tree.Names(names)
+    a.declares = names
+    a.bar(GoToSymbol, "")
+    a.choose()
+}
+
 func (a mut App) key(sym i64, mods i64, typed string) {
     let extend = mods & x11.Shift != 0
     let ctrl = mods & x11.Control != 0
@@ -929,6 +972,11 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     }
     if mods & x11.Alt != 0 && extend && (sym == x11.Up || sym == x11.Down) {
         a.view.pages[a.view.at].ed.More(sym == x11.Up)
+        return
+    }
+    if ctrl && extend && (sym == x11.Up || sym == x11.Down) {
+        a.view.pages[a.view.at].ed.MoveLines(sym == x11.Up)
+        a.view.show()
         return
     }
     if ctrl && a.command(sym, extend) {
@@ -1117,6 +1165,14 @@ func (a mut App) choose() {
         a.view.pick = 0
         return
     }
+    if a.view.prompt == GoToSymbol {
+        a.view.found = clone(a.declares)
+        if a.view.field.Text() != "" {
+            a.view.found = tree.Match(a.view.files, a.view.field.Text(), 10000)
+        }
+        a.view.pick = 0
+        return
+    }
     a.view.found = tree.Match(a.view.files, a.view.field.Text(), 12)
     a.view.pick = 0
 }
@@ -1137,6 +1193,13 @@ func (a mut App) goTo(sym i64) bool {
                 if n > 0 {
                     a.enter(clone(a.view.found[a.view.pick]))
                 }
+            } else if n > 0 && a.view.prompt == GoToSymbol {
+                a.view.prompt = ""
+                let line, _ = a.declared.get(a.view.found[a.view.pick])
+                append(mut a.been, a.spot())
+                let to = a.view.pages[a.view.at].ed.Doc.Start(line)
+                a.view.pages[a.view.at].ed.Select(to, to)
+                a.view.pages[a.view.at].goal = f64(line) * a.view.lineH - a.view.room() / 3.0
             } else if n > 0 && a.view.prompt == Commands {
                 a.view.prompt = ""
                 for c in AllCommands {

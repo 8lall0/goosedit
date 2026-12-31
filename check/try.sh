@@ -1,7 +1,7 @@
 #!/bin/bash
 # try.sh: uses ./goosedit with keys and clicks, in a folder of its own and
 # without taking the keyboard, and looks at the files it saves. GOOSEDIT_HONK
-# is the compiler. Needs an X display.
+# is the compiler; GOOSEDIT_SLOW=3 waits longer, on a busy computer. Needs an X display.
 cd "$(dirname "$0")/.." || exit 1
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-try.XXXX"); P=$W/p; mkdir -p "$P/sub"
 export XDG_STATE_HOME=$W/state XDG_DATA_HOME=$W/data GOOSEDIT_CHECK=1
@@ -36,7 +36,7 @@ keys ctrl+g type:1 Return End click:290,88 drag:330,112 up ctrl+x ctrl+s wait:0.
 [ "$(wc -l < "$P/a.txt")" = 1 ] && echo "ok   dragging selects" || { echo "FAIL dragging selects: $(cat "$P/a.txt")"; fail=1; }
 keys ctrl+shift+f type:bee Return wait:0.5 F4 wait:0.2 type:hive ctrl+s wait:0.3
 is "found in the folder" "$P/sub/b.txt" $'Bhive\nc'
-keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,557 up wait:0.2 type:H ctrl+s wait:0.3
+keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,523 up wait:0.2 type:H ctrl+s wait:0.3
 is "a click on what was found" "$P/sub/b.txt" $'BH\nc'
 # the sidebar now: the folder, sub, b.txt, a.txt; the menu's rows are 28 high
 keys menu:60,70 wait:0.1 click:80,84 up type:new.txt Return wait:0.3 type:n ctrl+s wait:0.3
@@ -62,6 +62,11 @@ ends ctrl+q
 printf 'ab{c\ncd(e)\n}ef\n' > "$P/a.txt"; start "$P/a.txt"
 keys ctrl+End Up Home alt+shift+Down type:x Escape ctrl+Home Right Right ctrl+m type:y ctrl+s wait:0.3
 is "carets one under the other, and the matching bracket" "$P/a.txt" $'ab{c\ncd(e)\nxy}ef\nx'
+keys ctrl+a type:one Return type:two Return type:three ctrl+shift+Up ctrl+shift+d ctrl+Home ctrl+shift+u Down ctrl+shift+k ctrl+j ctrl+s wait:0.3
+is "whole lines: moved, doubled, deleted, joined; upper case" "$P/a.txt" $'ONE\nthree two'
+printf 'func one() {\n}\n\nfunc two() {\n}\n' > "$P/s.go"; sleep 1.3
+keys ctrl+o type:s.go Return wait:0.2 ctrl+r type:two wait:0.1 Return End type:Z ctrl+s ctrl+w wait:0.3
+is "Ctrl+R" "$P/s.go" $'func one() {\n}\n\nfunc two() {Z\n}'
 keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveall wait:0.1 Return wait:0.3
 is "commands by name" "$P/a.txt" k
 ends ctrl+q

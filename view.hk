@@ -3,6 +3,7 @@ module main
 
 import "bytes"
 import "edit"
+import "fmt"
 import "math"
 import "path/filepath"
 import "problems"
@@ -36,6 +37,7 @@ let With = "With: "
 let GoTo = "Go to file: "
 let Commands = "Do: "
 let OpenAt = "Open: "
+let GoToSymbol = "Go to declaration: "
 
 // Command is something a key does.
 struct Command {
@@ -50,7 +52,7 @@ struct Command {
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [40]Command{
+let AllCommands = [48]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
@@ -66,6 +68,13 @@ let AllCommands = [40]Command{
     Command{ name: "Indent", keys: "Tab", sym: x11.TabKey, menu: 1, line: true },
     Command{ name: "Indent less", keys: "Shift+Tab", sym: x11.BackTab, mods: shift, menu: 1 },
     Command{ name: "Comment", keys: "Ctrl+/", sym: '/', mods: ctrl, menu: 1 },
+    Command{ name: "Duplicate", keys: "Ctrl+Shift+D", sym: 'D', mods: ctrl | shift, menu: 1, line: true },
+    Command{ name: "Move the line up", keys: "Ctrl+Shift+Up", sym: x11.Up, mods: ctrl | shift, menu: 1 },
+    Command{ name: "Move the line down", keys: "Ctrl+Shift+Down", sym: x11.Down, mods: ctrl | shift, menu: 1 },
+    Command{ name: "Join the next line", keys: "Ctrl+J", sym: 'j', mods: ctrl, menu: 1 },
+    Command{ name: "Delete the line", keys: "Ctrl+Shift+K", sym: 'K', mods: ctrl | shift, menu: 1 },
+    Command{ name: "Upper case", keys: "Ctrl+Shift+U", sym: 'U', mods: ctrl | shift, menu: 1, line: true },
+    Command{ name: "Lower case", keys: "Ctrl+U", sym: 'u', mods: ctrl, menu: 1 },
     Command{ name: "Format", keys: "Ctrl+Shift+I", sym: 'I', mods: ctrl | shift, menu: 1, line: true },
     Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2, menu: 1 },
     Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl, menu: 2 },
@@ -83,6 +92,7 @@ let AllCommands = [40]Command{
     Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl, menu: 4 },
     Command{ name: "Go to file", keys: "Ctrl+P", sym: 'p', mods: ctrl, menu: 5 },
     Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl, menu: 5 },
+    Command{ name: "Go to a declaration", keys: "Ctrl+R", sym: 'r', mods: ctrl, menu: 5 },
     Command{ name: "Go to matching bracket", keys: "Ctrl+M", sym: 'm', mods: ctrl, menu: 5 },
     Command{ name: "Go to definition", keys: "F12", sym: x11.F12, menu: 5, line: true },
     Command{ name: "Go back", keys: "Alt+Left", sym: x11.Left, mods: alt, menu: 5 },
@@ -265,17 +275,15 @@ func (v View) y0() f64 {
     return v.barH() + v.lineH + 12.0
 }
 
-// room is the height of the area for the text.
+// room is the height of the area for the text, over the panel and the line
+// at the bottom.
 func (v View) room() f64 {
-    if v.prompt != "" && !v.choosing() {
-        return max(v.h - v.y0() - v.lineH - 10.0 - v.panelH(), 1.0)
-    }
-    return max(v.h - v.y0() - v.panelH(), 1.0)
+    return max(v.h - v.y0() - v.lineH - 10.0 - v.panelH(), 1.0)
 }
 
 // choosing reports whether the bar is a list to choose from.
 func (v View) choosing() bool {
-    return v.prompt == GoTo || v.prompt == Commands || v.prompt == OpenAt
+    return v.prompt == GoTo || v.prompt == Commands || v.prompt == OpenAt || v.prompt == GoToSymbol
 }
 
 // panelH is the height of the panel.
@@ -526,9 +534,7 @@ func (v mut View) build(u mut ui.Ui) bool {
         v.sidebar(mut u)
     }
     v.menus(mut u)
-    if v.choosing() {
-        v.chooser(mut u)
-    } else if v.prompt != "" {
+    if v.prompt != "" && !v.choosing() {
         let mut r = u.Window()
         let bar = r.Bottom(v.lineH + 10.0)
         u.Area("bar", -1, bar)
@@ -543,10 +549,17 @@ func (v mut View) build(u mut ui.Ui) bool {
         if note == "" {
             note, ink = v.wrong()
         }
+        let y = v.h - v.lineH - 10.0
+        u.Box(0.0, y, w, v.lineH + 10.0, ui.Now)
+        let state = v.state()
+        let x = w - ui.Pad - f64(edit.Width([]u8(state))) * v.cell
         if note != "" {
-            u.Box(0.0, v.h - v.lineH - 10.0, w, v.lineH + 10.0, ui.Now)
-            u.Text([]u8(note), ui.Pad, v.h - v.lineH - 5.0, w, ink)
+            u.Text([]u8(note), ui.Pad, y + 5.0, x - v.cell, ink)
         }
+        u.Text([]u8(state), x, y + 5.0, w, ui.Faint)
+    }
+    if v.choosing() {
+        v.chooser(mut u)
     }
     if v.menu.open {
         v.choices(mut u)
@@ -555,6 +568,34 @@ func (v mut View) build(u mut ui.Ui) bool {
         v.told(mut u)
     }
     return whole
+}
+
+// state is what the line at the bottom says of the text: where the caret is,
+// what is selected, the kind of file.
+func (v View) state() string {
+    let sels = v.pages[v.at].ed.Sels
+    let s = sels[len(sels) - 1]
+    let mut out = ""
+    if len(sels) > 1 {
+        out = fmt.Sprintf("%v carets", len(sels))
+    } else {
+        out = fmt.Sprintf("Line %v, column %v", v.pages[v.at].ed.Doc.LineOf(s.Head) + 1, v.pages[v.at].ed.Column(s.Head) + 1)
+        if s.Anchor != s.Head {
+            // (up to 1 MB: counting the characters of more takes a while)
+            if s.To() - s.From() <= 1 << 20 {
+                out += fmt.Sprintf("   %v selected", utf8.RuneCount(v.pages[v.at].ed.Doc.Get(s.From(), s.To())))
+            }
+            let lines = v.pages[v.at].ed.Doc.LineOf(max(s.To() - 1, s.From())) - v.pages[v.at].ed.Doc.LineOf(s.From()) + 1
+            if lines > 1 {
+                out += fmt.Sprintf(" in %v lines", lines)
+            }
+        }
+    }
+    let kind = strings.TrimPrefix(filepath.Ext(v.pages[v.at].file), ".")
+    if kind != "" {
+        out += "   " + kind
+    }
+    return out
 }
 
 // half draws the text of v.at in its half of the window; focus is whether the
@@ -1051,7 +1092,7 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
 
 // sidebar draws the folder: "tree".
 func (v mut View) sidebar(u mut ui.Ui) {
-    let r = ui.Rect{ Y: v.barH(), W: v.sideW(), H: v.h - v.barH() }
+    let r = ui.Rect{ Y: v.barH(), W: v.sideW(), H: max(v.h - v.barH() - v.lineH - 10.0, 0.0) }
     u.Fill(r, ui.Side)
     let l = u.List("tree", ui.Rect{ Y: r.Y + 6.0, W: r.W, H: max(r.H - 6.0, 0.0) }, len(v.tree.Entries), v.lineH, mut v.side)
     for i in l.First..l.Last {
@@ -1137,6 +1178,10 @@ func (v mut View) chooser(u mut ui.Ui) {
             } else {
                 u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
             }
+            continue
+        }
+        if v.prompt == GoToSymbol {
+            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
             continue
         }
         let name = filepath.Base(path)
