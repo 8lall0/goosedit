@@ -30,7 +30,7 @@ import "tree"
 import "ui"
 import "unicode/utf8"
 import "watch"
-import "x11"
+import "window"
 
 // save writes the text to a new file beside name and puts it in its place, so
 // that name holds the old text or the new one, never a part.
@@ -44,12 +44,24 @@ func save(ed edit.Editor, name string) error {
         real = to
     }
     let fresh = real + ".goosedit-new"
-    let mut f, ?oerr = os.OpenFile(fresh, os.O_WRONLY | os.O_CREATE | os.O_TRUNC, mode)
-    let ?merr = f.Chmod(mode)
-    let _, ?werr = f.Write(ed.Doc.Get(0, ed.Doc.Len()))
+    let mut err = write(fresh, mode, ed.Doc.Get(0, ed.Doc.Len()))
+    if err == error.No {
+        err = os.Rename(fresh, real)
+    }
+    if err != error.No {
+        let _ = os.Remove(fresh)
+    }
+    return err
+}
+
+func write(file string, mode os.FileMode, b []u8) error {
+    let mut f, ?oerr = os.OpenFile(file, os.O_WRONLY | os.O_CREATE | os.O_TRUNC, mode)
+    if os.GOOS() != "windows" { // (which has no modes)
+        let ?merr = f.Chmod(mode)
+    }
+    let _, ?werr = f.Write(b)
     let ?yerr = f.Sync()
-    let ?cerr = f.Close()
-    return os.Rename(fresh, real)
+    return f.Close()
 }
 
 // Spot is a place in a file.
@@ -258,7 +270,7 @@ func (a mut App) saveAs(name string) {
 func (a mut App) start() {
     a.asked = true
     let conn, id = a.u.Win.Handles()
-    let h, err = problems.Start(honkName(), func() { x11.Wake(conn, u32(id)) })
+    let h, err = problems.Start(honkName(), func() { window.Wake(conn, id) })
     if err != error.No {
         a.view.note = fmt.Sprintf("No errors are shown: %v (honk has to be in PATH)", err)
         return
@@ -398,20 +410,20 @@ func (a mut App) offered(sym i64) bool {
         return false
     }
     match sym {
-        x11.Down {
+        window.Down {
             a.view.item = (a.view.item + 1) % n
             a.view.chosen = true
         }
-        x11.Up {
+        window.Up {
             a.view.item = (a.view.item + n - 1) % n
             a.view.chosen = true
         }
-        x11.Escape {
+        window.Escape {
             truncate(mut a.view.items, 0)
         }
-        x11.TabKey, x11.Return, x11.Enter {
+        window.TabKey, window.Return, window.Enter {
             // (Enter is a new line, unless one was chosen)
-            if sym != x11.TabKey && !a.view.chosen {
+            if sym != window.TabKey && !a.view.chosen {
                 return false
             }
             a.accept(min(a.view.item, n - 1))
@@ -476,7 +488,7 @@ func (a mut App) used(at []problems.Piece) {
     a.view.panel = Panel{ open: true, title: fmt.Sprintf("%v uses   (F4 the next, Escape closes)", len(at)), pick: -1 }
     let mut dir = ""
     if len(a.view.tree.Entries) > 0 {
-        dir = a.view.tree.Entries[0].Path + "/"
+        dir = files.Within(a.view.tree.Entries[0].Path)
     }
     let mut last = ""
     let mut doc = text.New([]u8{})
@@ -568,7 +580,7 @@ func (a mut App) moved(x i64, y i64) {
 func (a mut App) alarmIn(d time.Duration) {
     a.rings = time.Now().Add(d)
     let conn, id = a.u.Win.Handles()
-    thread.Spawn(later(d, func() { x11.Wake(conn, u32(id)) }))
+    thread.Spawn(later(d, func() { window.Wake(conn, id) }))
 }
 
 // rest looks whether the mouse rests on a word, and asks honk what it is.
@@ -781,7 +793,7 @@ func (a mut App) keep() {
     if next > 0 * time.Second && now.Sub(a.alarm) >= 0 * time.Second {
         a.alarm = now.Add(next)
         let conn, id = a.u.Win.Handles()
-        thread.Spawn(later(next, func() { x11.Wake(conn, u32(id)) }))
+        thread.Spawn(later(next, func() { window.Wake(conn, id) }))
     }
     let s = a.opened()
     if a.sessions && s != a.session {
@@ -946,7 +958,7 @@ func (a mut App) command(sym i64, shift bool) bool {
                 }
             }
             let full, _ = filepath.Abs(dir)
-            a.openAt(strings.TrimSuffix(full, "/") + "/")
+            a.openAt(files.Within(full))
         }
         'w' {
             a.closeTab(a.view.at)
@@ -1007,14 +1019,14 @@ func (a mut App) command(sym i64, shift bool) bool {
         'L' {
             a.view.pages[a.view.at].ed.SplitLines()
         }
-        x11.Return, x11.Enter {
+        window.Return, window.Enter {
             a.view.pages[a.view.at].ed.OpenLine(shift)
             a.view.show()
         }
-        '+', '=', x11.Plus {
+        '+', '=', window.Plus {
             a.size(a.u.Size + 1.0)
         }
-        '-', x11.Minus {
+        '-', window.Minus {
             a.size(a.u.Size - 1.0)
         }
         '0' {
@@ -1047,9 +1059,9 @@ func (a mut App) command(sym i64, shift bool) bool {
         'b' {
             a.view.folder = !a.view.folder && len(a.view.tree.Entries) > 0
         }
-        x11.TabKey, x11.BackTab, x11.PageDown, x11.PageUp {
+        window.TabKey, window.BackTab, window.PageDown, window.PageUp {
             let n = len(a.view.pages)
-            if sym == x11.BackTab || sym == x11.PageUp || shift {
+            if sym == window.BackTab || sym == window.PageUp || shift {
                 a.view.at = (a.view.at + n - 1) % n
             } else {
                 a.view.at = (a.view.at + 1) % n
@@ -1190,7 +1202,7 @@ func (a mut App) second(sym i64) bool {
         'k' {
             a.view.pages[a.view.at].ed.Delete(edit.Motion.LineEnd)
         }
-        x11.BackSpace {
+        window.BackSpace {
             a.view.pages[a.view.at].ed.Delete(edit.Motion.LineStart)
         }
         else {
@@ -1201,8 +1213,8 @@ func (a mut App) second(sym i64) bool {
 }
 
 func (a mut App) key(sym i64, mods i64, typed string) {
-    let extend = mods & x11.Shift != 0
-    let ctrl = mods & x11.Control != 0
+    let extend = mods & window.Shift != 0
+    let ctrl = mods & window.Control != 0
     let page = max(i64(a.view.room() / a.view.lineH) - 2, 1)
     if a.view.prompt != "" && a.ask(sym, mods, typed) {
         return
@@ -1210,7 +1222,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     if !ctrl || sym != 'w' {
         a.view.pages[a.view.at].warned = false
     }
-    if a.chord && (sym < x11.ShiftL || sym > x11.SuperR) {
+    if a.chord && (sym < window.ShiftL || sym > window.SuperR) {
         a.chord = false
         a.view.note = ""
         if ctrl && a.second(sym) {
@@ -1223,18 +1235,18 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         a.view.note = "Ctrl+K, then: Ctrl+D skip this one, Ctrl+K delete to the line's end, Ctrl+BackSpace to its start"
         return
     }
-    if ctrl && sym == 's' && mods & x11.Alt != 0 {
+    if ctrl && sym == 's' && mods & window.Alt != 0 {
         if a.saveAll() {
             a.view.note = "All saved"
         }
         return
     }
-    if mods & x11.Alt != 0 && extend && (sym == x11.Up || sym == x11.Down) {
-        a.view.pages[a.view.at].ed.More(sym == x11.Up)
+    if mods & window.Alt != 0 && extend && (sym == window.Up || sym == window.Down) {
+        a.view.pages[a.view.at].ed.More(sym == window.Up)
         return
     }
-    if ctrl && extend && (sym == x11.Up || sym == x11.Down) {
-        a.view.pages[a.view.at].ed.MoveLines(sym == x11.Up)
+    if ctrl && extend && (sym == window.Up || sym == window.Down) {
+        a.view.pages[a.view.at].ed.MoveLines(sym == window.Up)
         a.view.show()
         return
     }
@@ -1245,10 +1257,10 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         a.view.show()
         return
     }
-    if ctrl || typed == "" && sym != x11.BackSpace {
+    if ctrl || typed == "" && sym != window.BackSpace {
         truncate(mut a.view.items, 0)
     }
-    if sym == x11.F12 {
+    if sym == window.F12 {
         if extend {
             a.uses()
         } else {
@@ -1256,7 +1268,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         }
         return
     }
-    if sym == x11.F2 {
+    if sym == window.F2 {
         a.old, _ = a.view.name(a.spot().At)
         if a.old == "" {
             a.view.note = "No name is here"
@@ -1265,16 +1277,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         a.bar(RenameAll, clone(a.old))
         return
     }
-    if sym == 'z' && mods & x11.Alt != 0 && !ctrl {
+    if sym == 'z' && mods & window.Alt != 0 && !ctrl {
         a.rewrap()
         return
     }
-    if sym == x11.Left && mods & x11.Alt != 0 {
+    if sym == window.Left && mods & window.Alt != 0 {
         a.back()
         a.view.show()
         return
     }
-    if sym == x11.BackSpace && !ctrl && a.view.pages[a.view.at].ed.Unpair() {
+    if sym == window.BackSpace && !ctrl && a.view.pages[a.view.at].ed.Unpair() {
         a.view.show()
         return
     }
@@ -1285,10 +1297,10 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         return
     }
     match sym {
-        x11.Return, x11.Enter {
+        window.Return, window.Enter {
             a.view.pages[a.view.at].ed.Newline()
         }
-        x11.TabKey {
+        window.TabKey {
             if a.view.pages[a.view.at].ed.Spans() {
                 a.view.pages[a.view.at].ed.Indent(false)
             } else {
@@ -1296,16 +1308,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                 a.view.pages[a.view.at].ed.Insert([]u8(unit))
             }
         }
-        x11.BackTab {
+        window.BackTab {
             a.view.pages[a.view.at].ed.Indent(true)
         }
-        x11.Escape {
+        window.Escape {
             if a.view.panel.open && len(a.view.pages[a.view.at].ed.Sels) == 1 {
                 a.view.panel.open = false
             }
             a.view.pages[a.view.at].ed.Single()
         }
-        x11.F5 {
+        window.F5 {
             if extend {
                 if len(a.jobs) > 0 {
                     a.stop()
@@ -1316,11 +1328,11 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             }
             return
         }
-        x11.F6 {
+        window.F6 {
             a.run(true)
             return
         }
-        x11.F4 {
+        window.F4 {
             if extend {
                 a.step(-1)
             } else {
@@ -1328,15 +1340,15 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             }
             return
         }
-        x11.F8 {
+        window.F8 {
             a.fold(extend, ctrl)
             return
         }
-        x11.F9 {
+        window.F9 {
             a.view.pages[a.view.at].ed.SortLines()
         }
-        x11.F3 {
-            if mods & x11.Alt != 0 {
+        window.F3 {
+            if mods & window.Alt != 0 {
                 a.view.pages[a.view.at].ed.Same()
                 return
             }
@@ -1347,7 +1359,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         else {
             if ctrl {
                 match sym {
-                    '/', x11.Slash {
+                    '/', window.Slash {
                         let mark = syntax.Mark(a.view.pages[a.view.at].lang)
                         if mark == "" {
                             a.view.note = "No comments for this kind of file"
@@ -1496,13 +1508,13 @@ func (a mut App) choose() {
 func (a mut App) goTo(sym i64) bool {
     let n = len(a.view.found)
     match sym {
-        x11.Down {
+        window.Down {
             a.view.pick = min(a.view.pick + 1, max(n - 1, 0))
         }
-        x11.Up {
+        window.Up {
             a.view.pick = max(a.view.pick - 1, 0)
         }
-        x11.Return, x11.Enter {
+        window.Return, window.Enter {
             if a.view.prompt == OpenAt {
                 if n > 0 {
                     a.enter(clone(a.view.found[a.view.pick]))
@@ -1532,13 +1544,13 @@ func (a mut App) goTo(sym i64) bool {
                 }
             }
         }
-        x11.TabKey {
+        window.TabKey {
             // (what is picked is taken, but a folder is not opened)
             if a.view.prompt == OpenAt && n > 0 && a.view.found[a.view.pick] != "." {
                 a.enter(clone(a.view.found[a.view.pick]))
             }
         }
-        x11.F3 {
+        window.F3 {
         }
         else {
             return false
@@ -1558,9 +1570,10 @@ func (a mut App) openAt(path string) {
 func split(path string) (string, string) {
     let mut p = path
     if strings.HasPrefix(p, "~/") {
-        p = os.Getenv("HOME") + p[1:]
+        let home, _ = os.UserHomeDir()
+        p = home + p[1:]
     }
-    let cut = strings.LastIndexByte(p, '/') + 1
+    let cut = max(strings.LastIndexByte(p, '/'), strings.LastIndexByte(p, filepath.Separator())) + 1
     return clone(p[:cut]), clone(p[cut:])
 }
 
@@ -1622,13 +1635,13 @@ func (a mut App) ask(sym i64, mods i64, typed string) bool {
     if a.view.choosing() && a.goTo(sym) {
         return true
     }
-    let ctrl = mods & x11.Control != 0
+    let ctrl = mods & window.Control != 0
     match sym {
-        x11.Escape {
+        window.Escape {
             a.view.prompt = ""
         }
-        x11.Return, x11.Enter, x11.F3 {
-            a.answered(mods & x11.Shift != 0)
+        window.Return, window.Enter, window.F3 {
+            a.answered(mods & window.Shift != 0)
         }
         else {
             if ctrl && (sym == 'c' || sym == 'x') {
@@ -1725,8 +1738,9 @@ func (a mut App) everywhere(what string) {
     let dir = clone(a.view.tree.Entries[0].Path)
     let mut open map[string][]u8
     for p in a.view.pages {
-        if p.ed.Changed() && strings.HasPrefix(p.file, dir + "/") {
-            open.set(clone(p.file[len(dir) + 1:]), p.ed.Doc.Get(0, p.ed.Doc.Len()))
+        let in = files.Within(dir)
+        if p.ed.Changed() && strings.HasPrefix(p.file, in) {
+            open.set(filepath.ToSlash(p.file[len(in):]), p.ed.Doc.Get(0, p.ed.Doc.Len()))
         }
     }
     a.stop()
@@ -1739,7 +1753,7 @@ func (a mut App) everywhere(what string) {
         a.view.panel.title = "Not a regular expression: " + what
         return
     }
-    thread.Spawn(look(dir, open, p, a.finding, a.finds, func() { x11.Wake(conn, u32(id)) }))
+    thread.Spawn(look(dir, open, p, a.finding, a.finds, func() { window.Wake(conn, id) }))
 }
 
 // found takes a search's answer, if there is one.
@@ -1850,7 +1864,7 @@ func (a mut App) run(test bool) {
     a.running = what
     a.began = time.Now()
     let conn, id = a.u.Win.Handles()
-    let job, err = run.Start(args, root, []string{here}, func() { x11.Wake(conn, u32(id)) })
+    let job, err = run.Start(args, root, []string{here}, func() { window.Wake(conn, id) })
     if err != error.No {
         a.view.panel.title = fmt.Sprintf("Not started: %v", err)
         return
@@ -1990,7 +2004,7 @@ func (a mut App) choice(i i64) {
 
 // within reports whether file is path, or in it.
 func within(file string, path string) bool {
-    return file == path || strings.HasPrefix(file, path + "/")
+    return file == path || strings.HasPrefix(file, files.Within(path))
 }
 
 // made makes or renames what the bar asked a name for.
@@ -2135,7 +2149,7 @@ func (a mut App) press(x i64, y i64, mods i64) {
         "found" {
             if hit.Row >= 0 {
                 a.view.pick = hit.Row
-                let _ = a.goTo(x11.Return)
+                let _ = a.goTo(window.Return)
             }
             return
         }
@@ -2152,7 +2166,7 @@ func (a mut App) press(x i64, y i64, mods i64) {
             return
         }
         "field" {
-            a.view.field.Click(a.u, hit.Rect, f64(x), mods & x11.Shift != 0)
+            a.view.field.Click(a.u, hit.Rect, f64(x), mods & window.Shift != 0)
             return
         }
         "text" {
@@ -2196,12 +2210,12 @@ func (a mut App) press(x i64, y i64, mods i64) {
     a.pressed = time.Now()
     a.px = x
     a.py = y
-    if twice && mods & (x11.Shift | x11.Control) == 0 {
+    if twice && mods & (window.Shift | window.Control) == 0 {
         a.view.pages[a.view.at].ed.Next() // the word there
         return
     }
     a.dragging = true
-    a.view.pages[a.view.at].ed.Click(a.view.place(x, y), mods & x11.Shift != 0, mods & x11.Control != 0)
+    a.view.pages[a.view.at].ed.Click(a.view.place(x, y), mods & window.Shift != 0, mods & window.Control != 0)
 }
 
 // grab begins a drag that scrolls the whole text in way pixels.
@@ -2216,23 +2230,23 @@ func (a mut App) menuKey(sym i64) {
     let n = len(a.view.offers())
     let kind = a.view.menu.kind
     match sym {
-        x11.Down {
+        window.Down {
             a.view.menu.pick = (a.view.menu.pick + 1) % n
         }
-        x11.Up {
+        window.Up {
             a.view.menu.pick = (max(a.view.menu.pick, 0) + n - 1) % n
         }
-        x11.Left, x11.Right {
+        window.Left, window.Right {
             if kind >= 0 {
                 let mut to = (kind + 1) % len(Menus)
-                if sym == x11.Left {
+                if sym == window.Left {
                     to = (kind + len(Menus) - 1) % len(Menus)
                 }
                 a.view.unfold(to)
                 a.view.menu.pick = 0
             }
         }
-        x11.Return, x11.Enter {
+        window.Return, window.Enter {
             if a.view.menu.pick >= 0 {
                 a.choice(a.view.menu.pick)
             }
@@ -2245,22 +2259,22 @@ func (a mut App) menuKey(sym i64) {
 }
 
 // take does what an event asks.
-func (a mut App) take(e x11.Event) {
-    if e is x11.Event.Key(_, _, _) || e is x11.Event.Press(_, _, _) || e is x11.Event.Menu(_, _, _) || e is x11.Event.Scroll(_, _, _) || e is x11.Event.Slide(_) {
+func (a mut App) take(e window.Event) {
+    if e is window.Event.Key(_, _, _) || e is window.Event.Press(_, _, _) || e is window.Event.Menu(_, _, _) || e is window.Event.Scroll(_, _, _) || e is window.Event.Slide(_) {
         a.hovers = false
         truncate(mut a.view.tip.lines, 0)
     }
     match e {
-        x11.Event.Close {
+        window.Event.Close {
             a.close()
         }
-        x11.Event.Gone {
+        window.Event.Gone {
             a.quit = true // the texts stay kept
         }
-        x11.Event.Resize(w, h) {
+        window.Event.Resize(w, h) {
             a.u.Resized(w, h)
         }
-        x11.Event.Scroll(d, x, y) {
+        window.Event.Scroll(d, x, y) {
             let by = f64(d) * a.view.lineH * 3.0
             match a.u.At(f64(x), f64(y)).Id {
                 "hit" {
@@ -2277,10 +2291,10 @@ func (a mut App) take(e x11.Event) {
                 }
             }
         }
-        x11.Event.Slide(d) {
+        window.Event.Slide(d) {
             a.view.slide(d)
         }
-        x11.Event.Key(sym, mods, typed) {
+        window.Event.Key(sym, mods, typed) {
             if sym >= 0xffe1 && sym <= 0xffee || sym == 0xfe03 {
                 return // Shift, Ctrl... alone
             }
@@ -2293,7 +2307,7 @@ func (a mut App) take(e x11.Event) {
                 a.menuKey(sym)
                 return
             }
-            if mods & (x11.Alt | x11.Control | x11.Shift) == x11.Alt && sym > ' ' && sym < 0x7f {
+            if mods & (window.Alt | window.Control | window.Shift) == window.Alt && sym > ' ' && sym < 0x7f {
                 let i = strings.IndexByte(Letters, u8(sym))
                 if i >= 0 {
                     truncate(mut a.view.items, 0)
@@ -2302,7 +2316,7 @@ func (a mut App) take(e x11.Event) {
                     return
                 }
             }
-            if a.view.finding() && mods & (x11.Alt | x11.Control) == x11.Alt {
+            if a.view.finding() && mods & (window.Alt | window.Control) == window.Alt {
                 let i = slices.Index([]i64{'c', 'w', 'r'}, sym)
                 if i >= 0 {
                     a.turn(i)
@@ -2313,16 +2327,16 @@ func (a mut App) take(e x11.Event) {
             a.key(sym, mods, typed)
             a.warned = a.warned && !was
         }
-        x11.Event.Press(x, y, mods) {
+        window.Event.Press(x, y, mods) {
             a.view.note = ""
             a.press(x, y, mods)
             truncate(mut a.view.items, 0)
         }
-        x11.Event.Menu(x, y, mods) {
+        window.Event.Menu(x, y, mods) {
             a.view.note = ""
             a.view.menu.open = false
             let hit = a.u.At(f64(x), f64(y))
-            if hit.Id == "text" && a.view.prompt == "" && mods & x11.Shift != 0 {
+            if hit.Id == "text" && a.view.prompt == "" && mods & window.Shift != 0 {
                 a.view.at = a.view.shown(hit.Row)
                 a.boxLine, a.boxCol = a.view.spot(x, y)
                 a.boxing = true
@@ -2349,13 +2363,13 @@ func (a mut App) take(e x11.Event) {
                 a.view.menu = Menu{ open: true, kind: OnText, x: f64(x), y: f64(y), pick: -1 }
             }
         }
-        x11.Event.Middle(x, y) {
+        window.Event.Middle(x, y) {
             let hit = a.u.At(f64(x), f64(y))
             if (hit.Id == "tab" || hit.Id == "close") && a.view.prompt == "" && !a.view.menu.open {
                 a.closeTab(hit.Row)
             }
         }
-        x11.Event.Move(x, y) {
+        window.Event.Move(x, y) {
             if a.view.prefs.open {
                 if a.view.prefs.drag {
                     a.slid(f64(x))
@@ -2389,7 +2403,7 @@ func (a mut App) take(e x11.Event) {
                 a.view.show()
             }
         }
-        x11.Event.Release {
+        window.Event.Release {
             if a.view.prefs.drag {
                 a.view.prefs.drag = false
                 a.size(a.view.prefs.size)
@@ -2400,7 +2414,7 @@ func (a mut App) take(e x11.Event) {
             a.tabbing = false
             a.boxing = false
         }
-        x11.Event.Paste(b) {
+        window.Event.Paste(b) {
             if a.view.prefs.open {
                 return
             }
@@ -2447,7 +2461,7 @@ func main() error {
     let look, code = lookOf(s.Theme)
     u.Look = look
     let view = View{ map: s.Picture, wrap: s.Wrap, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell, face: u.Face, code: code }
-    let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
+    let mut a = App{ watcher: watch.Start(func() { window.Wake(conn, id) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
     if serr != error.No {
         a.view.note = fmt.Sprintf("Settings not used: %v", serr)
     }
@@ -2465,7 +2479,7 @@ func main() error {
     if !stats {
         let dir, derr = keep.Dir()
         if derr == error.No {
-            a.keeper = []keep.Keeper{keep.Start(dir, func() { x11.Wake(conn, u32(id)) })}
+            a.keeper = []keep.Keeper{keep.Start(dir, func() { window.Wake(conn, id) })}
             if len(args) == 1 {
                 a.again(keep.Session(dir))
             }
@@ -2489,14 +2503,14 @@ func main() error {
     }
     for !a.quit {
         let mut e = a.u.Win.Poll()
-        if e is x11.Event.None && !dirty {
+        if e is window.Event.None && !dirty {
             a.keep()
             e = a.u.Win.Wait()
             last = time.Now()
         }
-        for !(e is x11.Event.None) {
+        for !(e is window.Event.None) {
             // (a mouse that only passes by needs no new picture)
-            dirty = dirty || !(e is x11.Event.Move(_, _)) || a.dragging || a.pull > 0.0 || a.tabbing || a.view.menu.open || a.view.prefs.drag || len(a.view.tip.lines) > 0
+            dirty = dirty || !(e is window.Event.Move(_, _)) || a.dragging || a.pull > 0.0 || a.tabbing || a.view.menu.open || a.view.prefs.drag || len(a.view.tip.lines) > 0
             a.take(e)
             e = a.u.Win.Poll()
         }

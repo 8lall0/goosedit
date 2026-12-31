@@ -6,6 +6,7 @@ import "fmt"
 import "os"
 import "os/exec"
 import "path/filepath"
+import "slices"
 import "strconv"
 import "strings"
 import "thread"
@@ -35,15 +36,29 @@ let widest = 4096
 // After wake there are reports.
 func Start(args []string, dir string, dirs []string, wake own func()) (Job, error) {
     // in a session of its own, for Stop to reach what it starts; both outputs in one
+    let windows = os.GOOS() == "windows"
     let mut c = exec.Command("setsid", "sh", "-c", `exec "$0" "$@" 2>&1`)
-    append(mut c.Args, clone(args)...)
+    if windows {
+        c = exec.Command(args[0]) // (its two outputs are read apart)
+    }
+    let mut more = clone(args)
+    if windows {
+        slices.Delete(mut more, 0, 1)
+    }
+    append(mut c.Args, more...)
     c.Dir = dir
+    let mut from []os.File
     let out, ?oerr = c.StdoutPipe()
+    append(mut from, out)
+    if windows {
+        let wrong, ?werr = c.StderrPipe()
+        append(mut from, wrong)
+    }
     let ?err = c.Start()
     let j = Job{ Reports: make(chan Report, 16), pid: c.Process.Pid }
     let mut all = []string{dir}
     append(mut all, clone(dirs)...)
-    thread.Spawn(listen(c, out, all, j.Reports, wake))
+    thread.Spawn(listen(c, from, all, j.Reports, wake))
     return j, error.No
 }
 
@@ -63,17 +78,50 @@ func drain(c chan Report) {
 
 // Stop ends the program, and what it started.
 func (j Job) Stop() {
+    if os.GOOS() == "windows" {
+        let _ = exec.Command("taskkill", "/F", "/T", "/PID", str(j.pid)).Run()
+        return
+    }
     let _ = exec.Command("kill", "-KILL", "--", fmt.Sprintf("-%v", j.pid)).Run()
 }
 
-func listen(c own exec.Cmd, out own os.File, dirs own []string, reports chan Report, wake own func()) {
-    let mut cmd = c
-    let mut from = out
+// piece is what came from one of a program's outputs; the last is empty.
+struct piece {
+    of i64
+    b  []u8
+}
+
+func pass(of i64, from0 own os.File, to chan piece) {
+    let mut from = from0
     let mut buf = make([]u8, 65536)
-    let mut rest []u8
     for {
         let got, err = from.Read(mut buf)
         let n = max(got, 0)
+        send(to, piece{ of: of, b: clone(buf[:n]) })
+        if n == 0 {
+            return
+        }
+        if err != error.No {
+            send(to, piece{ of: of })
+            return
+        }
+    }
+}
+
+func listen(c own exec.Cmd, outs own []os.File, dirs own []string, reports chan Report, wake own func()) {
+    let mut cmd = c
+    let pieces = make(chan piece, 4)
+    let mut open = len(outs)
+    let mut rests = make([][]u8, open)
+    let mut left = outs
+    for i in 0..open {
+        thread.Spawn(pass(open - 1 - i, take(mut left[open - 1 - i]), pieces))
+    }
+    for open > 0 {
+        let p, _ = recv(pieces)
+        let buf = p.b
+        let n = len(buf)
+        let mut rest = take(mut rests[p.of])
         let mut lines []Line
         let mut at = 0
         for {
@@ -87,7 +135,7 @@ func listen(c own exec.Cmd, out own os.File, dirs own []string, reports chan Rep
             at += k + 1
         }
         append(mut rest, buf[at:n]...)
-        if len(rest) > widest || (n == 0 || err != error.No) && len(rest) > 0 {
+        if len(rest) > widest || n == 0 && len(rest) > 0 {
             append(mut lines, parse(rest, dirs))
             truncate(mut rest, 0)
         }
@@ -95,8 +143,9 @@ func listen(c own exec.Cmd, out own os.File, dirs own []string, reports chan Rep
             send(reports, Report.Lines(lines))
             wake()
         }
-        if n == 0 || err != error.No {
-            break
+        rests[p.of] = rest
+        if n == 0 {
+            open--
         }
     }
     let mut how = ""
@@ -118,7 +167,11 @@ func parse(b []u8, dirs []string) Line {
         return l
     }
     for word in strings.Fields(s) {
-        let parts = strings.Split(strings.Trim(word, "()[],;'\""), ":")
+        let mut parts = strings.Split(strings.Trim(word, "()[],;'\""), ":")
+        if os.GOOS() == "windows" && len(parts) > 2 && len(parts[0]) == 1 {
+            parts[1] = parts[0] + ":" + parts[1] // C:/a.hk
+            slices.Delete(mut parts, 0, 1)
+        }
         if len(parts) < 2 || parts[0] == "" {
             continue
         }

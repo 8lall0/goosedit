@@ -9,14 +9,13 @@ func memcpy(to i64, from []u8, n u64) i64
 
 // first is the first of the quads to copy, mut for its own address: a read one
 // may be a copy
-func mempcpy(to i64, first mut Quad, n u64) i64
+func memmove(to i64, first mut Quad, n u64) i64
 
 func vkCreateInstance(info i64, alloc i64, out mut i64) i32
 func vkEnumeratePhysicalDevices(instance i64, n mut u32, out mut [16]i64) i32
 func vkGetPhysicalDeviceProperties(gpu i64, out mut [256]u32)
 func vkGetPhysicalDeviceMemoryProperties(gpu i64, out mut [130]u32)
 func vkGetPhysicalDeviceQueueFamilyProperties(gpu i64, n mut u32, out mut [96]u32)
-func vkCreateXcbSurfaceKHR(instance i64, info i64, alloc i64, out mut i64) i32
 func vkGetPhysicalDeviceSurfaceSupportKHR(gpu i64, family u32, surface i64, out mut u32) i32
 func vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu i64, surface i64, out mut [13]u32) i32
 func vkGetPhysicalDeviceSurfaceFormatsKHR(gpu i64, surface i64, n mut u32, out mut [128]u32) i32

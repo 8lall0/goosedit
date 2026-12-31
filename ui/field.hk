@@ -3,7 +3,7 @@ module ui
 import "bytes"
 import "edit"
 import "text"
-import "x11"
+import "window"
 
 // NewField is a field holding s, selected.
 func NewField(s string) Field {
@@ -28,7 +28,7 @@ func (f mut Field) Key(sym i64, mods i64, typed string) bool {
     if Keys(mut f.Ed, sym, mods, 1) {
         return true
     }
-    if typed == "" || typed[0] < ' ' || typed[0] == 0x7f || mods & (x11.Control | x11.Alt) != 0 {
+    if typed == "" || typed[0] < ' ' || typed[0] == 0x7f || mods & (window.Control | window.Alt) != 0 {
         return false
     }
     f.Insert([]u8(typed))
@@ -72,40 +72,40 @@ func pick(first bool, a edit.Motion, b edit.Motion) edit.Motion {
 // Keys takes a key that moves a caret, deletes, or undoes, as in all places
 // where text is written; page is how many lines a page has.
 func Keys(ed mut edit.Editor, sym i64, mods i64, page i64) bool {
-    let extend = mods & x11.Shift != 0
-    let ctrl = mods & x11.Control != 0
-    if mods & x11.Alt != 0 {
+    let extend = mods & window.Shift != 0
+    let ctrl = mods & window.Control != 0
+    if mods & window.Alt != 0 {
         return false
     }
     match sym {
-        x11.Left {
+        window.Left {
             ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
         }
-        x11.Right {
+        window.Right {
             ed.Move(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right), extend)
         }
-        x11.Up {
+        window.Up {
             ed.Move(edit.Motion.Lines(-1), extend)
         }
-        x11.Down {
+        window.Down {
             ed.Move(edit.Motion.Lines(1), extend)
         }
-        x11.PageUp {
+        window.PageUp {
             ed.Move(edit.Motion.Lines(-page), extend)
         }
-        x11.PageDown {
+        window.PageDown {
             ed.Move(edit.Motion.Lines(page), extend)
         }
-        x11.Home {
+        window.Home {
             ed.Move(pick(ctrl, edit.Motion.TextStart, edit.Motion.LineStart), extend)
         }
-        x11.End {
+        window.End {
             ed.Move(pick(ctrl, edit.Motion.TextEnd, edit.Motion.LineEnd), extend)
         }
-        x11.BackSpace {
+        window.BackSpace {
             ed.Delete(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left))
         }
-        x11.Delete {
+        window.Delete {
             ed.Delete(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right))
         }
         else {

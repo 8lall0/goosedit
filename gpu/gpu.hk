@@ -65,20 +65,24 @@ func bits(x f64) i64 {
     return i64(math.Float32bits(f32(x)))
 }
 
-// Open starts Vulkan for an X11 window. debug turns on Vulkan's own checks.
+// Open starts Vulkan for the window of these handles. debug turns on Vulkan's own checks.
 func Open(conn i64, window i64, w i64, h i64, debug bool) (Gpu, error) {
     let mut g = Gpu{ debug: debug, mem: newMem(), frame: newMem() }
     let mut m = newMem()
     let app = m.rec("VkApplicationInfo", "ippipii", 0, 0, 0, 1, 0, 0, 1 << 22 | 3 << 12)
-    let exts = m.rec("", "pp", m.str("VK_KHR_surface"), m.str("VK_KHR_xcb_surface"))
+    let exts = m.rec("", "pp", m.str("VK_KHR_surface"), m.str(SurfaceKind))
     let layers = m.rec("", "p", m.str("VK_LAYER_KHRONOS_validation"))
     let mut checks = 0
     if debug {
         checks = 1
     }
     let mut inst = 0
-    let ?e1 = ok("vkCreateInstance", vkCreateInstance(m.rec("VkInstanceCreateInfo", "ipipipip", 1, 0, 0, app, checks, layers, 2, exts), 0, mut inst))
-    let ?e2 = ok("vkCreateXcbSurfaceKHR", vkCreateXcbSurfaceKHR(inst, m.rec("VkXcbSurfaceCreateInfoKHR", "ipipi", 1000005000, 0, 0, conn, window), 0, mut g.surface))
+    let mut made = vkCreateInstance(m.rec("VkInstanceCreateInfo", "ipipipip", 1, 0, 0, app, checks, layers, 2, exts), 0, mut inst)
+    if made == -6 && debug { // the layer that checks is not installed
+        made = vkCreateInstance(m.rec("VkInstanceCreateInfo", "ipipipip", 1, 0, 0, app, 0, 0, 2, exts), 0, mut inst)
+    }
+    let ?e1 = ok("vkCreateInstance", made)
+    let ?e2 = ok("the window's surface", surface(inst, mut m, conn, window, mut g.surface))
     let family, ?e3 = g.pick(inst)
     let one = m.rec("", "i", bits(1.0))
     let queue = m.rec("VkDeviceQueueCreateInfo", "ipiiip", 2, 0, 0, family, 1, one)
@@ -322,7 +326,7 @@ func (g mut Gpu) Draw(quads mut []Quad, back u32) (bool, error) {
     let _ = vkResetFences(g.dev, 1, mut g.fence)
     let n = min(len(quads), MaxQuads)
     if n > 0 {
-        let _ = mempcpy(g.quads.at, mut quads[0], u64(n * quadSize))
+        let _ = memmove(g.quads.at, mut quads[0], u64(n * quadSize))
     }
     let i = i64(at)
     let ?e2 = ok("vkBeginCommandBuffer", vkBeginCommandBuffer(g.cmd, g.frame.rec("VkCommandBufferBeginInfo", "ipip", 42, 0, 1, 0)))

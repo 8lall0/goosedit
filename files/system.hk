@@ -1,0 +1,66 @@
+// The trash of Linux's desktops; Windows has its own in windows/files.
+module files
+
+import "errors"
+import "fmt"
+import "net/url"
+import "os"
+import "path/filepath"
+import "strings"
+import "time"
+
+// Trash moves path to the desktop's trash, from where it can be put back
+// (freedesktop.org's Trash specification).
+// shortcut: only what is on the home folder's disk; other disks have a trash of their own
+func Trash(path string) error {
+    let mut dir = os.Getenv("XDG_DATA_HOME")
+    if dir == "" {
+        let home, ?err = os.UserHomeDir()
+        dir = filepath.Join(home, ".local/share")
+    }
+    return trashIn(filepath.Join(dir, "Trash"), path)
+}
+
+func trashIn(dir string, path string) error {
+    let ?ferr = os.MkdirAll(filepath.Join(dir, "files"))
+    let ?ierr = os.MkdirAll(filepath.Join(dir, "info"))
+    let mut parts []string
+    for p in strings.Split(path, "/") {
+        append(mut parts, url.PathEscape(p))
+    }
+    let text = fmt.Sprintf("[Trash Info]\nPath=%v\nDeletionDate=%v\n", strings.Join(parts, "/"), time.Now().Format("2006-01-02T15:04:05"))
+    let base = filepath.Base(path)
+    for n in 1..10000 {
+        let mut name = clone(base)
+        if n > 1 {
+            name = fmt.Sprintf("%v.%v", base, n)
+        }
+        let info = filepath.Join(dir, "info", name + ".trashinfo")
+        let to = filepath.Join(dir, "files", name)
+        if free(to) != error.No {
+            continue
+        }
+        // the info file reserves the name
+        let mut f, err = os.OpenFile(info, os.O_WRONLY | os.O_CREATE | os.O_EXCL, 0o600)
+        if errors.Is(err, os.ErrExist) {
+            continue
+        }
+        if err != error.No {
+            return err
+        }
+        let _n, werr = f.Write([]u8(text))
+        let cerr = f.Close()
+        let mut bad = werr
+        if bad == error.No {
+            bad = cerr
+        }
+        if bad == error.No {
+            bad = os.Rename(path, to)
+        }
+        if bad != error.No {
+            let _ = os.Remove(info)
+        }
+        return bad
+    }
+    return errors.New("the trash has too many of this name")
+}

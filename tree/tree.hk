@@ -102,7 +102,7 @@ func (t mut Tree) Refresh() error {
 // Show opens the folders path is in.
 func (t mut Tree) Show(path string) {
     for let mut i = 0; i < len(t.Entries); i++ {
-        if t.Entries[i].Dir && !t.Entries[i].Open && strings.HasPrefix(path, t.Entries[i].Path + "/") {
+        if t.Entries[i].Dir && !t.Entries[i].Open && strings.HasPrefix(path, t.Entries[i].Path + str(rune(filepath.Separator()))) {
             let _ = t.Toggle(i)
         }
     }

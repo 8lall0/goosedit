@@ -1,0 +1,10 @@
+// The surface of an X11 window; Windows has its own in windows/gpu.
+module gpu
+
+func vkCreateXcbSurfaceKHR(instance i64, info i64, alloc i64, out mut i64) i32
+
+let SurfaceKind = "VK_KHR_xcb_surface"
+
+func surface(inst i64, m mut mem, conn i64, window i64, out mut i64) i32 {
+    return vkCreateXcbSurfaceKHR(inst, m.rec("VkXcbSurfaceCreateInfoKHR", "ipipi", 1000005000, 0, 0, conn, window), 0, mut out)
+}

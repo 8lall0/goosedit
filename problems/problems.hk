@@ -8,6 +8,7 @@ import "fmt"
 import "io"
 import "os"
 import "os/exec"
+import "path/filepath"
 import "strconv"
 import "strings"
 import "thread"
@@ -164,7 +165,11 @@ func (h Honk) Tell(file string, change own Change) {
 // uri is file as the server wants it.
 func uri(file string) string {
     let mut out = "file://"
-    for c in []u8(file) {
+    let slashed = filepath.ToSlash(file)
+    if !strings.HasPrefix(slashed, "/") {
+        out += "/" // C:/a.hk
+    }
+    for c in []u8(slashed) {
         if c <= ' ' || c >= 0x7f || c == '%' || c == '#' || c == '?' {
             out += fmt.Sprintf("%%%02X", c)
         } else {
@@ -176,7 +181,7 @@ func uri(file string) string {
 
 func pathOf(uri string) string {
     let mut out []u8
-    let s = strings.TrimPrefix(uri, "file://")
+    let mut s = strings.TrimPrefix(uri, "file://")
     let mut i = 0
     for i < len(s) {
         if s[i] == '%' && i + 2 < len(s) {
@@ -191,6 +196,9 @@ func pathOf(uri string) string {
         i++
     }
     let file, _ = string(out)
+    if os.GOOS() == "windows" {
+        return filepath.FromSlash(strings.TrimPrefix(file, "/"))
+    }
     return file
 }
 

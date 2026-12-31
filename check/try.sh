@@ -2,6 +2,7 @@
 # try.sh: uses ./goosedit with keys and clicks, in a folder of its own and
 # without taking the keyboard, and looks at the files it saves. GOOSEDIT_HONK
 # is the compiler; GOOSEDIT_SLOW=3 waits longer, on a busy computer. Needs an X display.
+# With GOOSEDIT_EXE=/path/goosedit.exe it tries that one, in wine.
 cd "$(dirname "$0")/.." || exit 1
 if [ $# = 0 ]; then # its parts, at once: try.sh 2 is the second alone
   T=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-parts.XXXX"); jobs=()
@@ -18,7 +19,14 @@ is() { # what, file, text
   if [ "$(cat "$2")" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $(head -c 300 "$2")"; fail=1; fi
 }
 start() { ./goosedit "$@" >> "$W/log" 2>&1 & Q=$!; sleep 1.2; }
-keys() { python3 check/keys.py "#$Q" "$@"; }
+if [ -n "$GOOSEDIT_EXE" ]; then # the one for Windows, in a copy of the wine folder WINEPREFIX (goosedit's alone)
+  cp -r --reflink=auto "$WINEPREFIX" "$W/wine"; export WINEPREFIX=$W/wine WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=,winemenubuilder.exe=d"
+  D=$W/wine/drive_c/users/$USER/AppData # (wine keeps XDG_... to itself)
+  rm -rf "$D"/*/goosedit; XDG_CONFIG_HOME=$D/Roaming; XDG_STATE_HOME=$D/Local
+  x86_64-w64-mingw32-gcc -w -o "$W/winkeys.exe" check/winkeys.c -luser32 || exit 1
+  start() { local a=(); for f in "$@"; do a+=("Z:${f//\//\\}"); done; wine "$GOOSEDIT_EXE" "${a[@]}" >> "$W/log" 2>&1 & Q=$!; sleep 3; }
+fi
+keys() { if [ -n "$GOOSEDIT_EXE" ]; then wine "$W/winkeys.exe" "$@"; else python3 check/keys.py "#$Q" "$@"; fi; }
 ends() { keys "$@" wait:0.4; if kill -0 $Q 2>/dev/null; then echo "FAIL $1: still runs"; fail=1; kill $Q; fi; wait $Q 2>/dev/null; }
 
 if [ $1 = 1 ]; then
@@ -87,10 +95,10 @@ printf 'a\n\tb\n' > "$P/m.go"; sleep 1.3
 keys ctrl+o type:m.go Return wait:0.2 ctrl+plus ctrl+plus ctrl+End type:'f(x){' Return type:'"y' ctrl+s wait:0.2 ctrl+0 ctrl+w wait:0.2
 is "brackets in twos, and the file's tabs" "$P/m.go" $'a\n\tb\nf(x){\n\t"y"\n}'
 keys ctrl+comma Up Up Return wait:0.2 ctrl+End type:'indent = 2' ctrl+s wait:0.2
-grep -c "^indent" "$W/config/goosedit/settings.toml" > "$W/count"
+grep -c "^indent" "$XDG_CONFIG_HOME/goosedit/settings.toml" > "$W/count"
 is "wrong settings are told, not used" "$W/count" 2
 keys ctrl+z ctrl+s wait:0.1 ctrl+plus wait:1.5 ctrl+w wait:0.2
-grep '^size' "$W/config/goosedit/settings.toml" > "$W/size"; is "Ctrl++ is kept in the settings" "$W/size" "size = 16.0"
+grep '^size' "$XDG_CONFIG_HOME/goosedit/settings.toml" > "$W/size"; is "Ctrl++ is kept in the settings" "$W/size" "size = 16.0"
 keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveall wait:0.1 Return wait:0.3
 is "commands by name" "$P/a.txt" k
 ends ctrl+q
@@ -161,7 +169,7 @@ if [ $1 = 5 ] && [ -n "$GOOSEDIT_HONK" ]; then
   printf 'module lib\n\nfunc Two() i64 {\n    return 2\n}\n' > "$P/sub/lib.hk"
   printf 'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xs[sub.Two()])\n}\n' > "$P/main.hk"
   sed -i 's/module lib/module sub/' "$P/sub/lib.hk"
-  sleep 1.3; keys F5 wait:3 F4 wait:0.1 type:Z ctrl+s wait:0.3
+  sleep 1.3; keys F5 wait:${GOOSEDIT_RUN:-3} F4 wait:0.1 type:Z ctrl+s wait:0.3
   is "F5, and F4 goes to where it panicked" "$P/main.hk" $'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xsZ[sub.Two()])\n}'
   keys ctrl+g type:8 Return End Left Left Left Left Left wait:0.2 F2 wait:0.1 type:Deux Return wait:1 F5 wait:1
   is "F2 renames in one file" "$P/main.hk" $'module main\n\nimport "fmt"\nimport "sub"\n\nfunc main() {\n    let xs []i64\n    fmt.Println("é", xsZ[sub.Deux()])\n}'

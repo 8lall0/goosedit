@@ -6,6 +6,7 @@ import "bytes"
 import "encoding/json"
 import "fmt"
 import "os"
+import "os/exec"
 import "path/filepath"
 import "slices"
 import "strconv"
@@ -40,8 +41,12 @@ struct Keeper {
 func Dir() (string, error) {
     let mut base = os.Getenv("XDG_STATE_HOME")
     if base == "" {
-        let home, ?err = os.UserHomeDir()
-        base = filepath.Join(home, ".local", "state")
+        if os.GOOS() == "windows" {
+            base = os.Getenv("LOCALAPPDATA")
+        } else {
+            let home, ?err = os.UserHomeDir()
+            base = filepath.Join(home, ".local", "state")
+        }
     }
     let dir = filepath.Join(base, "goosedit")
     let ?err = os.MkdirAll(dir)
@@ -137,6 +142,10 @@ func runs(name string) bool {
     let parts = strings.Split(name, "-")
     if len(parts) != 3 || parts[1] == str(os.Getpid()) {
         return false // (an earlier one that had our number)
+    }
+    if os.GOOS() == "windows" {
+        let list, err = exec.Command("tasklist", "/NH", "/FO", "CSV", "/FI", "PID eq " + parts[1]).Output()
+        return err == error.No && bytes.Contains(list, []u8("\"goosedit")) && bytes.Contains(list, []u8("\"" + parts[1] + "\""))
     }
     let of, err = os.ReadFile("/proc/" + parts[1] + "/comm")
     return err == error.No && bytes.HasPrefix(of, []u8("goosedit"))

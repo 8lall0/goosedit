@@ -2,10 +2,10 @@
 """layouts.py HEADERS: compares the struct layouts in gpu/gpu.hk with Vulkan's
 headers (the include directory of github.com/KhronosGroup/Vulkan-Headers)."""
 import re, subprocess, sys, tempfile, os
-src = open(os.path.join(os.path.dirname(__file__), '../gpu/gpu.hk')).read()
+src = ''.join(open(os.path.join(os.path.dirname(__file__), '..', f)).read() for f in ('gpu/gpu.hk', 'gpu/system.hk', 'windows/gpu/system.hk'))
 inc = sys.argv[1]
 used = dict((n, l) for n, l in re.findall(r'\.rec\("(Vk\w+)", "(\w+)"', src))
-text = ''.join(open(f'{inc}/vulkan/{f}').read() for f in ('vulkan_core.h', 'vulkan_xcb.h'))
+text = ''.join(open(f'{inc}/vulkan/{f}').read() for f in ('vulkan_core.h', 'vulkan_xcb.h', 'vulkan_win32.h'))
 defs = {n: b for n, b in re.findall(r'typedef struct (\w+) \{(.*?)\} \w+;', text, re.S)}
 def leaves(name, pre=''):
     out = []
@@ -15,13 +15,14 @@ def leaves(name, pre=''):
         elif arr: out += [pre + f + f'[{i}]' for i in range(4)]
         else: out.append(pre + f)
     return out
-c = '#define VK_USE_PLATFORM_XCB_KHR\n#include <vulkan/vulkan.h>\n#include <stdio.h>\n#include <stddef.h>\nint main(){\n'
+c = '#define VK_USE_PLATFORM_XCB_KHR\n#define VK_USE_PLATFORM_WIN32_KHR\n#include <vulkan/vulkan.h>\n#include <stdio.h>\n#include <stddef.h>\nint main(){\n'
 for n in used:
     fs = leaves(n)
     c += f'printf("{n} %zu", sizeof({n}));' + ''.join(f'printf(" %zu:%zu", offsetof({n},{f}), sizeof((({n}*)0)->{f}));' for f in fs) + 'puts("");\n'
 with tempfile.TemporaryDirectory() as d:
     open(d + '/a.c', 'w').write(c + '}')
-    subprocess.check_call(['cc', '-I', inc, d + '/a.c', '-o', d + '/a'])
+    open(d + '/windows.h', 'w').write('typedef void *HINSTANCE, *HWND, *HMONITOR, *HANDLE; typedef unsigned long DWORD; typedef const unsigned short *LPCWSTR; typedef struct SECURITY_ATTRIBUTES SECURITY_ATTRIBUTES;')  # all that Vulkan's header needs of it
+    subprocess.check_call(['cc', '-I', d, '-I', inc, d + '/a.c', '-o', d + '/a'])
     lines = subprocess.check_output([d + '/a'], text=True).splitlines()
 bad = 0
 for l in lines:

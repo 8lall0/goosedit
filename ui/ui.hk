@@ -20,13 +20,11 @@ import "font"
 import "gpu"
 import "math"
 import "os"
-import "os/exec"
 import "slices"
-import "strconv"
 import "strings"
 import "thread"
 import "unicode/utf8"
-import "x11"
+import "window"
 
 // Look is the colors, 0xAABBGGRR.
 struct Look {
@@ -146,7 +144,7 @@ struct slot {
 
 // Ui is a window and what is drawn in it.
 struct Ui {
-    Win    x11.Window
+    Win    window.Window
     Look   Look
     Size   f64 // of the text, in pixels
     W      f64 // the window's size
@@ -182,10 +180,13 @@ func fontFile(name string) ([]u8, error) {
     if strings.Contains(name, "/") {
         return os.ReadFile(name)
     }
-    // shortcut: asks fontconfig's program, until there is a font of our own
-    let out, ?err = exec.Command("fc-match", "-f", "%{file}", name).Output()
-    let file, ?serr = string(out)
-    return os.ReadFile(strings.TrimSpace(file))
+    for p in places(name) {
+        let data, err = os.ReadFile(p.file)
+        if err == error.No {
+            return data, error.No
+        }
+    }
+    return []u8{}, errors.New("no font is called " + name)
 }
 
 func loadFont(name string, to chan loaded) {
@@ -212,7 +213,7 @@ func Open(app string, title string, w i64, h i64, name string, size f64, check b
     thread.Spawn(loadFont(wanted, fonts))
     let labels = make(chan loaded, 1)
     thread.Spawn(loadFont("sans:fontformat=TrueType", labels))
-    let win, ?werr = x11.Open(app, title, w, h, check)
+    let win, ?werr = window.Open(app, title, w, h, check)
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, w, h, check)
     let mut got, _ = recv(fonts)
@@ -320,40 +321,39 @@ func (u mut Ui) Fill(r Rect, color u32) {
 // other draws r with another of the system's fonts, no wider than its columns; or
 // as the font's box, when none has it.
 func (u mut Ui) other(r rune) font.Glyph {
-    let at = u.system(fmt.Sprintf("monospace:color=false:charset=%x", i64(r)))
+    let at = u.system("monospace:color=false", r)
     if at < 0 {
         return u.font.Draw(0, u.Size)
     }
     let g = u.more[at].Index(r)
-    if g == 0 {
-        return u.font.Draw(0, u.Size)
-    }
     let wide = f64(u.more[at].Advance(g)) * u.Size / f64(u.more[at].Units)
     return u.more[at].Draw(g, u.Size * min(1.0, u.Cell * f64(max(edit.Cells(r), 1)) / max(wide, 1.0)))
 }
 
-// system reads the system's font for a fontconfig pattern: its place in
-// u.more, -1 for none.
-func (u mut Ui) system(pattern string) i64 {
-    let out, err = exec.Command("fc-match", "-f", "%{file}\n%{index}", pattern).Output()
-    let name, serr = string(out)
-    if err != error.No || serr != error.No {
-        return -1
+// system is the place in u.more of a font of the system's that goes with a
+// pattern (see places) and has r; -1 for none.
+func (u mut Ui) system(pattern string, r rune) i64 {
+    for p in places(fmt.Sprintf("%v:charset=%x", pattern, i64(r))) {
+        let name = fmt.Sprintf("%v %v", p.index, p.file)
+        let mut at = slices.Index(u.names, name)
+        if at < 0 {
+            let data, rerr = os.ReadFile(p.file)
+            if rerr != error.No {
+                continue
+            }
+            let f, perr = font.Parse(data, p.index)
+            if perr != error.No {
+                continue
+            }
+            append(mut u.names, name)
+            append(mut u.more, f)
+            at = len(u.names) - 1
+        }
+        if u.more[at].Index(r) != 0 {
+            return at
+        }
     }
-    let at = slices.Index(u.names, name)
-    if at >= 0 {
-        return at
-    }
-    let file, number, _ = strings.Cut(name, "\n")
-    let data, rerr = os.ReadFile(file)
-    let index, _ = strconv.ParseInt(number, 10)
-    let f, perr = font.Parse(data, index & 0xffff)
-    if rerr != error.No || perr != error.No {
-        return -1
-    }
-    append(mut u.names, name)
-    append(mut u.more, f)
-    return len(u.names) - 1
+    return -1
 }
 
 func (u mut Ui) glyph(r rune) slot {
@@ -402,7 +402,7 @@ func (u mut Ui) keep(w i64, h i64, pix []u8) slot {
 
 // emoji is the picture of r two columns wide, if the system has one.
 func (u mut Ui) emoji(r rune) slot {
-    let at = u.system(fmt.Sprintf("emoji:color=true:charset=%x", i64(r)))
+    let at = u.system("emoji:color=true", r)
     if at < 0 {
         return slot{}
     }

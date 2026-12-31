@@ -3,7 +3,7 @@ module main
 import "fmt"
 import "slices"
 import "ui"
-import "x11"
+import "window"
 
 // Prefs is the box of the settings.
 struct Prefs {
@@ -135,19 +135,19 @@ func (a mut App) prefsKey(sym i64) {
     let row = a.view.prefs.row
     let mut by = 0
     match sym {
-        x11.Escape, ',' {
+        window.Escape, ',' {
             a.view.prefs.open = false
         }
-        x11.Down, x11.TabKey {
+        window.Down, window.TabKey {
             a.view.prefs.row = (row + 1) % (DoneRow + 1)
         }
-        x11.Up, x11.BackTab {
+        window.Up, window.BackTab {
             a.view.prefs.row = (row + DoneRow) % (DoneRow + 1)
         }
-        x11.Left {
+        window.Left {
             by = -1
         }
-        x11.Right, x11.Return, ' ' {
+        window.Right, window.Return, ' ' {
             by = 1
         }
         else {

@@ -5,7 +5,7 @@ dir gpu {
     allow c
 }
 
-dir x11 {
+dir window {
     allow c
 }
 

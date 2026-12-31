@@ -15,7 +15,7 @@ import "tree"
 import "ui"
 import "unicode"
 import "unicode/utf8"
-import "x11"
+import "window"
 
 // what Alt+C, Alt+W and Alt+R turn on and off, in pattern.How's order
 let Hows = [3]string{"Aa", "word", ".*"}
@@ -44,9 +44,9 @@ struct Command {
     line bool // a line goes over it there
 }
 
-let shift = x11.Shift
-let ctrl = x11.Control
-let alt = x11.Alt
+let shift = window.Shift
+let ctrl = window.Control
+let alt = window.Alt
 let AllCommands = [64]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
@@ -62,41 +62,41 @@ let AllCommands = [64]Command{
     Command{ name: "Cut", keys: "Ctrl+X", sym: 'x', mods: ctrl, menu: 1, line: true },
     Command{ name: "Copy", keys: "Ctrl+C", sym: 'c', mods: ctrl, menu: 1 },
     Command{ name: "Paste", keys: "Ctrl+V", sym: 'v', mods: ctrl, menu: 1 },
-    Command{ name: "Indent", keys: "Tab", sym: x11.TabKey, menu: 1, line: true },
-    Command{ name: "Indent less", keys: "Shift+Tab", sym: x11.BackTab, mods: shift, menu: 1 },
+    Command{ name: "Indent", keys: "Tab", sym: window.TabKey, menu: 1, line: true },
+    Command{ name: "Indent less", keys: "Shift+Tab", sym: window.BackTab, mods: shift, menu: 1 },
     Command{ name: "Comment", keys: "Ctrl+/", sym: '/', mods: ctrl, menu: 1 },
     Command{ name: "Duplicate", keys: "Ctrl+Shift+D", sym: 'D', mods: ctrl | shift, menu: 1, line: true },
-    Command{ name: "Move the line up", keys: "Ctrl+Shift+Up", sym: x11.Up, mods: ctrl | shift, menu: 1 },
-    Command{ name: "Move the line down", keys: "Ctrl+Shift+Down", sym: x11.Down, mods: ctrl | shift, menu: 1 },
+    Command{ name: "Move the line up", keys: "Ctrl+Shift+Up", sym: window.Up, mods: ctrl | shift, menu: 1 },
+    Command{ name: "Move the line down", keys: "Ctrl+Shift+Down", sym: window.Down, mods: ctrl | shift, menu: 1 },
     Command{ name: "Join the next line", keys: "Ctrl+J", sym: 'j', mods: ctrl, menu: 1 },
-    Command{ name: "Line below", keys: "Ctrl+Enter", sym: x11.Return, mods: ctrl, menu: 1 },
-    Command{ name: "Line above", keys: "Ctrl+Shift+Enter", sym: x11.Return, mods: ctrl | shift, menu: 1 },
-    Command{ name: "Sort the lines", keys: "F9", sym: x11.F9, menu: 1 },
+    Command{ name: "Line below", keys: "Ctrl+Enter", sym: window.Return, mods: ctrl, menu: 1 },
+    Command{ name: "Line above", keys: "Ctrl+Shift+Enter", sym: window.Return, mods: ctrl | shift, menu: 1 },
+    Command{ name: "Sort the lines", keys: "F9", sym: window.F9, menu: 1 },
     Command{ name: "Delete the line", keys: "Ctrl+Shift+K", sym: 'K', mods: ctrl | shift, menu: 1 },
     Command{ name: "Upper case", keys: "Ctrl+Shift+U", sym: 'U', mods: ctrl | shift, menu: 1, line: true },
     Command{ name: "Lower case", keys: "Ctrl+U", sym: 'u', mods: ctrl, menu: 1 },
     Command{ name: "Format", keys: "Ctrl+Shift+I", sym: 'I', mods: ctrl | shift, menu: 1, line: true },
-    Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2, menu: 1 },
+    Command{ name: "Rename everywhere", keys: "F2", sym: window.F2, menu: 1 },
     Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl, menu: 2 },
     Command{ name: "Select the next same word", keys: "Ctrl+D", sym: 'd', mods: ctrl, menu: 2 },
-    Command{ name: "Select all the same", keys: "Alt+F3", sym: x11.F3, mods: alt, menu: 2 },
+    Command{ name: "Select all the same", keys: "Alt+F3", sym: window.F3, mods: alt, menu: 2 },
     Command{ name: "Select the line", keys: "Ctrl+L", sym: 'l', mods: ctrl, menu: 2 },
     Command{ name: "Split into lines", keys: "Ctrl+Shift+L", sym: 'L', mods: ctrl | shift, menu: 2 },
-    Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: x11.Up, mods: alt | shift, menu: 2, line: true },
-    Command{ name: "Caret on the line below", keys: "Alt+Shift+Down", sym: x11.Down, mods: alt | shift, menu: 2 },
-    Command{ name: "Escape", keys: "Escape", sym: x11.Escape, menu: 2, line: true },
+    Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: window.Up, mods: alt | shift, menu: 2, line: true },
+    Command{ name: "Caret on the line below", keys: "Alt+Shift+Down", sym: window.Down, mods: alt | shift, menu: 2 },
+    Command{ name: "Escape", keys: "Escape", sym: window.Escape, menu: 2, line: true },
     Command{ name: "Find", keys: "Ctrl+F", sym: 'f', mods: ctrl, menu: 3 },
     Command{ name: "Replace all", keys: "Ctrl+H", sym: 'h', mods: ctrl, menu: 3 },
     Command{ name: "Find in the folder", keys: "Ctrl+Shift+F", sym: 'F', mods: ctrl | shift, menu: 3, line: true },
-    Command{ name: "Next place in the list", keys: "F4", sym: x11.F4, menu: 3 },
+    Command{ name: "Next place in the list", keys: "F4", sym: window.F4, menu: 3 },
     Command{ name: "Show or hide the sidebar", keys: "Ctrl+B", sym: 'b', mods: ctrl, menu: 4 },
     Command{ name: "Show or hide the small picture", keys: "Ctrl+Shift+M", sym: 'M', mods: ctrl | shift, menu: 4 },
     Command{ name: "Wrap long lines", keys: "Alt+Z", sym: 'z', mods: alt, menu: 4 },
-    Command{ name: "Fold or unfold", keys: "F8", sym: x11.F8, menu: 4, line: true },
-    Command{ name: "Fold all", keys: "Shift+F8", sym: x11.F8, mods: shift, menu: 4 },
-    Command{ name: "Unfold all", keys: "Ctrl+F8", sym: x11.F8, mods: ctrl, menu: 4 },
+    Command{ name: "Fold or unfold", keys: "F8", sym: window.F8, menu: 4, line: true },
+    Command{ name: "Fold all", keys: "Shift+F8", sym: window.F8, mods: shift, menu: 4 },
+    Command{ name: "Unfold all", keys: "Ctrl+F8", sym: window.F8, mods: ctrl, menu: 4 },
     Command{ name: "Move the tab to the other half", keys: "Ctrl+\\", sym: '\\', mods: ctrl, menu: 4, line: true },
-    Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl, menu: 4 },
+    Command{ name: "Next tab", keys: "Ctrl+Tab", sym: window.TabKey, mods: ctrl, menu: 4 },
     Command{ name: "Bigger text", keys: "Ctrl++", sym: '+', mods: ctrl, menu: 4, line: true },
     Command{ name: "Smaller text", keys: "Ctrl+-", sym: '-', mods: ctrl, menu: 4 },
     Command{ name: "Usual size", keys: "Ctrl+0", sym: '0', mods: ctrl, menu: 4 },
@@ -105,13 +105,13 @@ let AllCommands = [64]Command{
     Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl, menu: 5 },
     Command{ name: "Go to a declaration", keys: "Ctrl+R", sym: 'r', mods: ctrl, menu: 5 },
     Command{ name: "Go to matching bracket", keys: "Ctrl+M", sym: 'm', mods: ctrl, menu: 5 },
-    Command{ name: "Go to definition", keys: "F12", sym: x11.F12, menu: 5, line: true },
-    Command{ name: "Go back", keys: "Alt+Left", sym: x11.Left, mods: alt, menu: 5 },
-    Command{ name: "Uses of the name", keys: "Shift+F12", sym: x11.F12, mods: shift, menu: 5 },
+    Command{ name: "Go to definition", keys: "F12", sym: window.F12, menu: 5, line: true },
+    Command{ name: "Go back", keys: "Alt+Left", sym: window.Left, mods: alt, menu: 5 },
+    Command{ name: "Uses of the name", keys: "Shift+F12", sym: window.F12, mods: shift, menu: 5 },
     Command{ name: "Commands by name", keys: "Ctrl+Shift+P", sym: 'P', mods: ctrl | shift, menu: 6 },
-    Command{ name: "Run the program", keys: "F5", sym: x11.F5, menu: 6, line: true },
-    Command{ name: "Test the folder", keys: "F6", sym: x11.F6, menu: 6 },
-    Command{ name: "Stop the program", keys: "Shift+F5", sym: x11.F5, mods: shift, menu: 6 },
+    Command{ name: "Run the program", keys: "F5", sym: window.F5, menu: 6, line: true },
+    Command{ name: "Test the folder", keys: "F6", sym: window.F6, menu: 6 },
+    Command{ name: "Stop the program", keys: "Shift+F5", sym: window.F5, mods: shift, menu: 6 },
 }
 
 // Menus are the menu bar's; Alt with a letter of Letters opens one.
@@ -374,6 +374,9 @@ func (v mut View) show() {
     v.pages[v.at].ed.Reveal()
     v.lay()
     let h = v.room()
+    if h < v.lineH || v.textEnd() < v.left() {
+        return // a window made small
+    }
     let y = v.y(v.pages[v.at].ed.Sels[len(v.pages[v.at].ed.Sels) - 1].Head)
     let room = min(v.lineH * 2.0, h / 4.0)
     v.pages[v.at].goal = min(v.pages[v.at].goal, max(y - room, 0.0))

@@ -45,8 +45,12 @@ wrap = false
 func File() (string, error) {
     let mut base = os.Getenv("XDG_CONFIG_HOME")
     if base == "" {
-        let home, ?err = os.UserHomeDir()
-        base = filepath.Join(home, ".config")
+        if os.GOOS() == "windows" {
+            base = os.Getenv("APPDATA")
+        } else {
+            let home, ?err = os.UserHomeDir()
+            base = filepath.Join(home, ".config")
+        }
     }
     return filepath.Join(base, "goosedit", "settings.toml"), error.No
 }

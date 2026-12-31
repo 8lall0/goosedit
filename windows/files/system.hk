@@ -1,0 +1,42 @@
+// The recycle bin of Windows, in place of files/system.hk there.
+module files
+
+import "errors"
+import "fmt"
+import "path/filepath"
+import "unicode/utf16"
+
+func GlobalAlloc(flags u32, n u64) i64
+func GlobalFree(p i64) i64
+func memcpy(to i64, from []u8, n u64) i64
+func SHFileOperationW(op mut []u8) i32
+
+// Trash moves path to the recycle bin.
+func Trash(path string) error {
+    let full, ?err = filepath.Abs(path)
+    let mut name []u8
+    for _, r in full {
+        let mut units []u16
+        utf16.AppendRune(mut units, r)
+        for u in units {
+            append(mut name, u8(u & 255), u8(u >> 8))
+        }
+    }
+    append(mut name, 0, 0, 0, 0) // the end of the name, and of the list
+    let at = GlobalAlloc(0, u64(len(name)))
+    let _ = memcpy(at, name, u64(len(name)))
+    // SHFILEOPSTRUCTW: no window, delete, the name; undoable and without questions
+    let mut op = make([]u8, 56)
+    op[8] = 3
+    for i in 0..8 {
+        op[16 + i] = u8(at >> (i * 8) & 255)
+    }
+    op[32] = 0x54
+    op[33] = 0x04
+    let r = SHFileOperationW(mut op)
+    let _ = GlobalFree(at)
+    if r != 0 || op[36] != 0 {
+        return errors.New(fmt.Sprintf("Windows did not delete it (%v)", r))
+    }
+    return error.No
+}
