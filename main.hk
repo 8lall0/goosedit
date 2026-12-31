@@ -14,6 +14,7 @@ import "os/signal"
 import "path/filepath"
 import "problems"
 import "slices"
+import "strconv"
 import "strings"
 import "text"
 import "thread"
@@ -85,6 +86,9 @@ struct App {
     quit     bool
     resized  bool
     dragging bool
+    pressed  time.Time // when the button last went down, and where
+    px       i64
+    py       i64
     been     []Spot          // where definitions were asked for
     honk     []problems.Honk // the running honk lsp, if it runs
     asked    bool            // it was started, or could not be
@@ -174,6 +178,29 @@ func (a mut App) save() {
     if len(a.honk) > 0 && a.view.pages[at].told >= 0 {
         a.honk[0].Tell(file, problems.Change.Saved)
     }
+}
+
+// line goes to the line numbered n.
+func (a mut App) line(n string) {
+    let i, err = strconv.ParseInt(n, 10)
+    if err != error.No {
+        a.view.note = "Not a line's number: " + n
+        return
+    }
+    let at = a.view.pages[a.view.at].ed.Doc.Start(min(max(i, 1), a.view.pages[a.view.at].ed.Doc.Lines()) - 1)
+    a.view.pages[a.view.at].ed.Select(at, at)
+    a.view.show()
+}
+
+// commentMark is what starts a comment in file.
+func commentMark(file string) string {
+    let name = filepath.Base(file)
+    for end in []string{".py", ".sh", ".toml", ".yml", ".yaml", ".conf", ".gitignore", "Makefile", "Dockerfile"} {
+        if strings.HasSuffix(name, end) {
+            return "#"
+        }
+    }
+    return "//"
 }
 
 func (a mut App) saveAs(name string) {
@@ -473,7 +500,14 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             a.view.pages[a.view.at].ed.Newline()
         }
         x11.TabKey {
-            a.view.pages[a.view.at].ed.Insert([]u8("    "))
+            if a.view.pages[a.view.at].ed.Spans() {
+                a.view.pages[a.view.at].ed.Indent(false)
+            } else {
+                a.view.pages[a.view.at].ed.Insert([]u8("    "))
+            }
+        }
+        x11.BackTab {
+            a.view.pages[a.view.at].ed.Indent(true)
         }
         x11.Escape {
             a.view.pages[a.view.at].ed.Single()
@@ -495,6 +529,13 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     'a' {
                         a.view.pages[a.view.at].ed.All()
                         return // the view stays where it is
+                    }
+                    '/', x11.Slash {
+                        a.view.pages[a.view.at].ed.Comment(commentMark(a.view.pages[a.view.at].file))
+                    }
+                    'g' {
+                        a.bar(ToLine, "")
+                        return
                     }
                     'd' {
                         a.view.pages[a.view.at].ed.Next()
@@ -600,7 +641,11 @@ func (a mut App) ask(sym i64, mods i64, typed string) {
         x11.Return, x11.Enter, x11.F3 {
             if !finding {
                 a.view.asking = false
-                a.saveAs(clone(a.view.query))
+                if a.view.prompt == ToLine {
+                    a.line(a.view.query)
+                } else {
+                    a.saveAs(clone(a.view.query))
+                }
                 return
             }
             if mods & x11.Shift != 0 {
@@ -662,6 +707,14 @@ func (a mut App) press(x i64, y i64, mods i64) {
         } else if i >= 0 {
             a.view.at = i
         }
+        return
+    }
+    let twice = time.Since(a.pressed) < 400 * time.Millisecond && math.Abs(f64(x - a.px)) < 4.0 && math.Abs(f64(y - a.py)) < 4.0
+    a.pressed = time.Now()
+    a.px = x
+    a.py = y
+    if twice && mods & (x11.Shift | x11.Control) == 0 {
+        a.view.pages[a.view.at].ed.Next() // the word there
         return
     }
     a.dragging = true

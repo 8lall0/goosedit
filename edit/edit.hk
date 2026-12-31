@@ -501,6 +501,121 @@ func (e mut Editor) Delete(m Motion) {
     e.done[len(e.done) - 1].before = before
 }
 
+// lines are those with a part of a selection, in order.
+func (e Editor) lines() []i64 {
+    let mut out []i64
+    for s in e.Sels {
+        let mut last = e.Doc.LineOf(s.To())
+        let first = e.Doc.LineOf(s.From())
+        if last > first && e.Doc.Start(last) == s.To() {
+            last-- // nothing of this line is selected
+        }
+        for i in first..last + 1 {
+            if len(out) == 0 || out[len(out) - 1] < i {
+                append(mut out, i)
+            }
+        }
+    }
+    return out
+}
+
+// Spans reports whether a selection is of more than a line.
+func (e Editor) Spans() bool {
+    for s in e.Sels {
+        if e.Doc.LineOf(s.From()) != e.Doc.LineOf(s.To()) {
+            return true
+        }
+    }
+    return false
+}
+
+// moved is where the place at goes with changes, none across it.
+func moved(at i64, changes []change) i64 {
+    let mut to = at
+    for c in changes {
+        if c.at <= at {
+            to += len(c.new) - min(len(c.old), at - c.at)
+        }
+    }
+    return to
+}
+
+// keep does changes to lines, and keeps what is selected.
+func (e mut Editor) keep(changes own []change) {
+    if len(changes) == 0 {
+        return
+    }
+    let mut sels []Sel
+    for s in e.Sels {
+        append(mut sels, Sel{ Anchor: moved(s.Anchor, changes), Head: moved(s.Head, changes), want: -1 })
+    }
+    e.apply(changes, false)
+    e.done[len(e.done) - 1].after = clone(sels)
+    e.Sels = sels
+    e.join()
+}
+
+func blanks(line []u8) i64 {
+    return len(line) - len(bytes.TrimLeft(line, " \t"))
+}
+
+// Indent moves the selected lines right by four spaces, or left.
+func (e mut Editor) Indent(left bool) {
+    let mut changes []change
+    for i in e.lines() {
+        let at = e.Doc.Start(i)
+        let line = e.Doc.Get(at, e.Doc.End(i))
+        if !left {
+            if len(line) > 0 {
+                append(mut changes, change{ at: at, new: []u8("    ") })
+            }
+            continue
+        }
+        let mut n = min(len(line) - len(bytes.TrimLeft(line, " ")), 4)
+        if n == 0 && bytes.HasPrefix(line, []u8("\t")) {
+            n = 1
+        }
+        if n > 0 {
+            append(mut changes, change{ at: at, old: clone(line[:n]) })
+        }
+    }
+    e.keep(changes)
+}
+
+// Comment puts mark before the selected lines, or takes it away when all have
+// it. Empty lines do not count.
+func (e mut Editor) Comment(mark string) {
+    let mut all = true
+    let mut at = 1 << 40
+    for i in e.lines() {
+        let line = e.Doc.Get(e.Doc.Start(i), e.Doc.End(i))
+        let n = blanks(line)
+        if n < len(line) {
+            all = all && bytes.HasPrefix(line[n:], []u8(mark))
+            at = min(at, n)
+        }
+    }
+    let mut changes []change
+    for i in e.lines() {
+        let start = e.Doc.Start(i)
+        let line = e.Doc.Get(start, e.Doc.End(i))
+        let n = blanks(line)
+        if n == len(line) {
+            continue
+        }
+        if !all {
+            append(mut changes, change{ at: start + at, new: []u8(mark + " ") })
+            continue
+        }
+        let mut to = n + len(mark)
+        if to < len(line) && line[to] == ' ' {
+            to++
+        }
+        append(mut changes, change{ at: start + n, old: clone(line[n:to]) })
+    }
+    e.keep(changes)
+}
+
 // Undo takes back the last step.
 func (e mut Editor) Undo() {
     e.typing = false

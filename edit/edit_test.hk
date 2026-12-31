@@ -166,3 +166,38 @@ func TestFind(t mut testing.T) {
         t.Errorf("%v %v %v", e.Find([]u8("needle"), 0), e.Find([]u8("needle"), 66000), e.Find([]u8("nothing"), 5))
     }
 }
+
+func all(e Editor) string {
+    let s, _ = string(e.Doc.Get(0, e.Doc.Len()))
+    return s
+}
+
+func TestLines(t mut testing.T) {
+    let was = "a\n  b\n\n    // c\nd\n"
+    let mut e = New(text.New([]u8(was)))
+    e.Select(3, 16) // from b's line to the start of d's
+    e.Comment("//")
+    if all(e) != "a\n  // b\n\n  //   // c\nd\n" || e.Sels[0].Anchor != 3 || e.Sels[0].Head != 22 {
+        t.Errorf("%q %v", all(e), e.Sels)
+    }
+    e.Comment("//")
+    if all(e) != "a\n  b\n\n    // c\nd\n" || e.Sels[0].Head != 16 {
+        t.Errorf("%q %v", all(e), e.Sels)
+    }
+    e.Indent(false)
+    if all(e) != "a\n      b\n\n        // c\nd\n" {
+        t.Errorf("%q", all(e))
+    }
+    e.Indent(true)
+    e.Indent(true)
+    e.Indent(true)
+    if all(e) != "a\nb\n\n// c\nd\n" || e.Sels[0].Anchor != 2 {
+        t.Errorf("%q %v", all(e), e.Sels)
+    }
+    for all(e) != was {
+        e.Undo()
+    }
+    if e.Sels[0].Anchor != 3 || e.Sels[0].Head != 16 {
+        t.Errorf("%v", e.Sels)
+    }
+}

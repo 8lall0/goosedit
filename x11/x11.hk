@@ -79,6 +79,7 @@ let PageUp = 0xff55
 let PageDown = 0xff56
 let End = 0xff57
 let F3 = 0xffc0
+let Slash = 0xffaf // on the number pad
 let F12 = 0xffc9
 let BackTab = 0xfe20 // Tab with Shift
 
