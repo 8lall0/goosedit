@@ -22,6 +22,7 @@ import "math"
 import "os"
 import "os/exec"
 import "slices"
+import "strconv"
 import "strings"
 import "thread"
 import "unicode/utf8"
@@ -157,7 +158,7 @@ func loadFont(to chan loaded) {
         send(to, loaded{ err: err })
         return
     }
-    let f, perr = font.Parse(data)
+    let f, perr = font.Parse(data, 0)
     send(to, loaded{ font: f, err: perr })
 }
 
@@ -253,19 +254,21 @@ func (u mut Ui) Fill(r Rect, color u32) {
     u.Box(r.X, r.Y, r.W, r.H, color)
 }
 
-// other draws r with another of the system's fonts, no wider than a column; or
+// other draws r with another of the system's fonts, no wider than its columns; or
 // as the font's box, when none has it.
-// shortcut: only TrueType outlines: Chinese and Japanese mostly come in CFF, and emoji have no color
+// shortcut: emoji have no color, and those only a font of pictures has are boxes
 func (u mut Ui) other(r rune) font.Glyph {
-    let out, err = exec.Command("fc-match", "-f", "%{file}", fmt.Sprintf("monospace:fontformat=TrueType:color=false:charset=%x", i64(r))).Output()
+    let out, err = exec.Command("fc-match", "-f", "%{file}\n%{index}", fmt.Sprintf("monospace:color=false:charset=%x", i64(r))).Output()
     let name, serr = string(out)
     if err != error.No || serr != error.No {
         return u.font.Draw(0, FontSize)
     }
     let mut at = slices.Index(u.names, name)
     if at < 0 {
-        let data, rerr = os.ReadFile(name)
-        let f, perr = font.Parse(data)
+        let file, number, _ = strings.Cut(name, "\n")
+        let data, rerr = os.ReadFile(file)
+        let index, _ = strconv.ParseInt(number, 10)
+        let f, perr = font.Parse(data, index & 0xffff)
         if rerr != error.No || perr != error.No {
             return u.font.Draw(0, FontSize)
         }
@@ -278,7 +281,7 @@ func (u mut Ui) other(r rune) font.Glyph {
         return u.font.Draw(0, FontSize)
     }
     let wide = f64(u.more[at].Advance(g)) * FontSize / f64(u.more[at].Units)
-    return u.more[at].Draw(g, FontSize * min(1.0, u.Cell / max(wide, 1.0)))
+    return u.more[at].Draw(g, FontSize * min(1.0, u.Cell * f64(max(edit.Cells(r), 1)) / max(wide, 1.0)))
 }
 
 func (u mut Ui) glyph(r rune) slot {
@@ -341,7 +344,7 @@ func (u mut Ui) Colored(b []u8, x f64, y f64, to f64, color u32, spans []Span) {
         if at > c.X + c.W {
             return
         }
-        col++
+        col += edit.Cells(r)
         if r == ' ' || at < c.X - 2.0 * u.Cell {
             continue
         }

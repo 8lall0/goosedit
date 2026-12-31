@@ -253,3 +253,10 @@ func TestBox(t mut testing.T) {
         t.Errorf("%q", all(f))
     }
 }
+
+func TestWide(t mut testing.T) {
+    let e = New(text.New([]u8("a中e\u{301}b")))
+    if Width([]u8("a中e\u{301}b")) != 5 || e.At(0, 3) != 4 || e.Column(4) != 3 {
+        t.Errorf("%v %v %v", Width([]u8("a中e\u{301}b")), e.At(0, 3), e.Column(4))
+    }
+}

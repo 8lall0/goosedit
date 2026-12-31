@@ -1,5 +1,6 @@
 module font
 
+import "slices"
 import "testing"
 
 // an L-shaped area of 3 pixels, one of them half covered
@@ -19,8 +20,52 @@ func TestCoverage(t mut testing.T) {
 }
 
 func TestDamaged(t mut testing.T) {
-    let _, err = Parse([]u8("not a font"))
+    let _, err = Parse([]u8("not a font"), 0)
     if err == error.No {
         t.Errorf("accepted")
+    }
+}
+
+// the box a small CFF program draws: a move, lines, a bend, a shared piece
+func TestProgram(t mut testing.T) {
+    // an index of one piece, "10 0 rlineto return", then the program: 1 2
+    // rmoveto, the piece (number 0, written as -107), 0 10 rlineto, -10
+    // hlineto, endchar
+    let f = Font{ data: []u8{0, 1, 1, 1, 5, 149, 139, 5, 11, 140, 141, 21, 32, 10, 139, 149, 5, 129, 6, 14} }
+    let mut p = pen{ sx: 1.0, sy: 1.0 }
+    f.strokes(mut p, 9, len(f.data), 0, 0)
+    if !p.ended || len(p.out) != 0 {
+        t.Errorf("without its pieces: %v", p)
+    }
+    let shared = Font{ data: slices.Concat([]u8{9, 9}, f.data) }
+    let mut q = pen{ sx: 1.0, sy: 1.0 }
+    shared.strokes(mut q, 11, len(shared.data), 2, 0)
+    if len(q.out) != 4 || q.out[0] != (Line{ x0: 1.0, y0: 2.0, x1: 11.0, y1: 2.0 }) || q.x != 1.0 || q.y != 2.0 {
+        t.Errorf("%v", q)
+    }
+    // whatever bytes: it ends, without a panic
+    let mut x = u32(7)
+    for _ in 0..300 {
+        let mut b []u8
+        for _ in 0..400 {
+            x = wrapAdd(wrapMul(x, u32(1103515245)), u32(12345))
+            append(mut b, u8(x >> 16 & 255))
+        }
+        let mut g = Font{ data: b, glyphs: 50 }
+        g.compact(i64(x >> 8 & 127))
+        let mut out []Line
+        for k in 0..20 {
+            g.program(k, 1.0, 1.0, mut out)
+        }
+    }
+}
+
+func TestTwoOutlines(t mut testing.T) {
+    // 0 0 rmoveto 10 hlineto 10 0 rmoveto 5 vlineto endchar
+    let f = Font{ data: []u8{139, 139, 21, 149, 6, 149, 139, 21, 144, 7, 14} }
+    let mut p = pen{ sx: 1.0, sy: 1.0 }
+    f.strokes(mut p, 0, len(f.data), 0, 0)
+    if len(p.out) != 4 || p.out[2].x0 != 20.0 {
+        t.Errorf("%v", p.out)
     }
 }

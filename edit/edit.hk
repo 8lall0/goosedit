@@ -98,15 +98,41 @@ func swap(d mut text.Doc, touched mut i64, changes []change, back bool) {
 // Tab is a column's next stop.
 let Tab = 4
 
+// Cells is how many columns r takes: 2 for Chinese, Japanese, Korean and
+// emoji, 0 for what goes over the character before it.
+func Cells(r rune) i64 {
+    let c = i64(r)
+    if c < 0x300 {
+        return 1
+    }
+    if c < 0x370 || c >= 0x200b && c <= 0x200f || c >= 0xfe00 && c <= 0xfe0f {
+        return 0
+    }
+    if c < 0x1100 {
+        return 1
+    }
+    if c <= 0x115f || c >= 0x2e80 && c <= 0xa4cf && c != 0x303f || c >= 0xac00 && c <= 0xd7a3 || c >= 0xf900 && c <= 0xfaff || c >= 0xfe30 && c <= 0xfe6f || c >= 0xff01 && c <= 0xff60 || c >= 0xffe0 && c <= 0xffe6 || c >= 0x1f300 && c <= 0x1f64f || c >= 0x1f680 && c <= 0x1f6ff || c >= 0x1f900 && c <= 0x1faff || c >= 0x20000 && c <= 0x3fffd {
+        return 2
+    }
+    return 1
+}
+
 // Width is how many columns line takes.
 func Width(line []u8) i64 {
     let mut col = 0
-    for i in 0..len(line) {
+    let mut i = 0
+    for i < len(line) {
         if line[i] == '\t' {
             col = (col / Tab + 1) * Tab
-        } else if line[i] & 0xc0 != 0x80 {
+        } else if line[i] < 0x80 {
             col++
+        } else {
+            let r, n = utf8.DecodeRune(line[i:])
+            col += Cells(r)
+            i += n
+            continue
         }
+        i++
     }
     return col
 }
@@ -134,9 +160,9 @@ func (e Editor) At(line i64, col i64) i64 {
             }
             continue
         }
-        let _, n = utf8.DecodeRune(b[at:])
+        let r, n = utf8.DecodeRune(b[at:])
         at += n
-        c++
+        c += Cells(r)
     }
     return from + at
 }
