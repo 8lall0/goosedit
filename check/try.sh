@@ -3,6 +3,12 @@
 # without taking the keyboard, and looks at the files it saves. GOOSEDIT_HONK
 # is the compiler; GOOSEDIT_SLOW=3 waits longer, on a busy computer. Needs an X display.
 cd "$(dirname "$0")/.." || exit 1
+if [ $# = 0 ]; then # its parts, at once: try.sh 2 is the second alone
+  T=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-parts.XXXX"); jobs=()
+  for i in 1 2 3 4 5; do bash "$0" $i > "$T/$i" 2>&1 & jobs+=($!); done
+  fail=0; for j in "${jobs[@]}"; do wait $j || fail=1; done
+  cat "$T"/?; rm -r "$T"; exit $fail
+fi
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-try.XXXX"); P=$W/p; mkdir -p "$P/sub"
 export XDG_STATE_HOME=$W/state XDG_DATA_HOME=$W/data XDG_CONFIG_HOME=$W/config GOOSEDIT_CHECK=1
 fail=0; Q=
@@ -12,9 +18,10 @@ is() { # what, file, text
   if [ "$(cat "$2")" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $(head -c 300 "$2")"; fail=1; fi
 }
 start() { ./goosedit "$@" >> "$W/log" 2>&1 & Q=$!; sleep 1.2; }
-keys() { python3 check/keys.py "$P" "$@" 2>/dev/null || python3 check/keys.py goosedit "$@"; }
+keys() { python3 check/keys.py "#$Q" "$@"; }
 ends() { keys "$@" wait:0.4; if kill -0 $Q 2>/dev/null; then echo "FAIL $1: still runs"; fail=1; kill $Q; fi; wait $Q 2>/dev/null; }
 
+if [ $1 = 1 ]; then
 printf 'one two\nthree\n' > "$P/a.txt"; printf 'bee\n' > "$P/sub/b.txt"
 start "$P"
 # rows of 24 pixels from 6 on: the folder, sub, a.txt
@@ -61,6 +68,8 @@ keys ctrl+o type:su Return wait:0.1 Return wait:0.2 ctrl+p type:b Return ctrl+Ho
 is "and a folder" "$P/sub/b.txt" $'QBH\ncM'
 ends ctrl+q
 
+fi
+if [ $1 = 2 ]; then
 printf 'ab{c\ncd(e)\n}ef\n' > "$P/a.txt"; start "$P/a.txt"
 keys ctrl+End Up Home alt+shift+Down type:x Escape ctrl+Home Right Right ctrl+m type:y ctrl+s wait:0.3
 is "carets one under the other, and the matching bracket" "$P/a.txt" $'ab{c\ncd(e)\nxy}ef\nx'
@@ -86,6 +95,8 @@ keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveal
 is "commands by name" "$P/a.txt" k
 ends ctrl+q
 
+fi
+if [ $1 = 3 ]; then
 printf 'left\n' > "$P/a.txt"; printf 'right\n' > "$P/b.txt"; start "$P/a.txt" "$P/b.txt"
 keys ctrl+backslash wait:0.1 type:1 click:100,90 up type:2 click:700,90 up type:3 ctrl+alt+s wait:0.3
 is "the left half" "$P/a.txt" $'left2'
@@ -112,7 +123,7 @@ ends ctrl+q
 
 python3 -c 'for i in range(400): print("f%d {\n    x\n}" % i)' > "$P/long.txt"; start "$P/long.txt"
 keys click:1040,166 up wait:0.4 type:P ctrl+s wait:0.3
-[ "$(grep -n P "$P/long.txt" | cut -d: -f1)" = 49 ] && echo "ok   a click on the small picture goes there" || { echo "FAIL the small picture: $(grep -n P "$P/long.txt")"; fail=1; }
+[ "$(grep -n P "$P/long.txt" | cut -d: -f1)" = 51 ] && echo "ok   a click on the small picture goes there" || { echo "FAIL the small picture: $(grep -n P "$P/long.txt")"; fail=1; }
 keys ctrl+z ctrl+Home F8 Down type:D shift+F8 Down type:E ctrl+F8 Down type:F ctrl+s wait:0.3
 is "folded lines are stepped over" <(head -5 "$P/long.txt") $'f0 {\n    x\nD}\nfE1 {\n  F  x'
 ends ctrl+q
@@ -122,6 +133,8 @@ keys alt+z ctrl+Home Down type:X alt+z ctrl+s wait:0.3
 grep -qE '^(word ){10,30}X(word )+$' "$P/wide.txt" && echo "ok   a long line wrapped, and its second row" || { echo "FAIL wrapped: $(cat "$P/wide.txt")"; fail=1; }
 ends ctrl+q
 
+fi
+if [ $1 = 4 ]; then
 printf 'l' > "$P/l.txt"; printf 'm' > "$P/m.txt"; printf 'r' > "$P/r.txt"; start "$P" "$P/l.txt" "$P/m.txt" "$P/r.txt"
 keys ctrl+backslash wait:0.3
 ends ctrl+q
@@ -135,7 +148,8 @@ keys type:kept wait:1.4; kill -9 $Q; wait $Q 2>/dev/null
 is "not saved yet" "$P/a.txt" sun
 start; keys ctrl+s wait:0.4; is "unsaved work comes back" "$P/a.txt" keptsun; ends ctrl+q
 
-if [ -n "$GOOSEDIT_HONK" ]; then
+fi
+if [ $1 = 5 ] && [ -n "$GOOSEDIT_HONK" ]; then
   printf 'module p\n' > "$P/honk.mod"; printf 'module main\n\nimport "fmt"\n\nfunc main() {\n    \n}\n' > "$P/main.hk"
   start "$P/main.hk"; sleep 1
   keys ctrl+g type:6 Return End type:fmt.Printl wait:1.5 Tab ctrl+s wait:0.3

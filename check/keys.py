@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """keys.py TITLE EVENT...: sends keys and clicks to the window whose title holds
-TITLE, and to no other. An event is a key's X11 name with the modifiers before
+TITLE, or that process #NUMBER made, and to no other. An event is a key's X11 name with the modifiers before
 it (ctrl+shift+Left), type:TEXT (what the keyboard has a key for), click:X,Y, menu:X,Y (the right button), move:X,Y, button:N,
 drag:X,Y, up, wait:SECONDS, or id, which prints the window's number."""
 import ctypes as C, os, sys, time
@@ -17,8 +17,17 @@ class Ev(C.Structure):
     _fields_ = [('type', C.c_int), ('serial', C.c_ulong), ('sent', C.c_int), ('dpy', C.c_void_p), ('win', C.c_ulong), ('root', C.c_ulong),
                 ('sub', C.c_ulong), ('time', C.c_ulong), ('x', C.c_int), ('y', C.c_int), ('xr', C.c_int), ('yr', C.c_int),
                 ('state', C.c_uint), ('code', C.c_uint), ('same', C.c_int), ('pad', C.c_long * 24)]
+gone = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)(lambda d, e: 0); X.XSetErrorHandler(gone)  # other windows close meanwhile
 d = X.XOpenDisplay(None); root = X.XDefaultRootWindow(d)
+X.XInternAtom.restype = C.c_ulong; X.XInternAtom.argtypes = [C.c_void_p, C.c_char_p, C.c_int]
+X.XGetWindowProperty.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_long, C.c_long, C.c_int, C.c_ulong] + [C.c_void_p] * 5
+PID = X.XInternAtom(d, b'_NET_WM_PID', 0)
+def pid(w):
+    t, f, n, left, p = C.c_ulong(), C.c_int(), C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)()
+    X.XGetWindowProperty(d, w, PID, 0, 1, 0, 6, C.byref(t), C.byref(f), C.byref(n), C.byref(left), C.byref(p))
+    return p[0] if n.value else 0
 def find(w):
+    if sys.argv[1] == '#%d' % pid(w): return w
     n = C.c_char_p()
     if X.XFetchName(d, w, C.byref(n)) and sys.argv[1].encode() in (n.value or b''): return w
     r, p, ks, cnt = C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)(), C.c_uint()
