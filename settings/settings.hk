@@ -14,6 +14,7 @@ struct Settings {
     Font    string `toml:"font"`
     Indent  i64    `toml:"indent"`
     Picture bool   `toml:"picture"`
+    Wrap    bool   `toml:"wrap"`
 }
 
 // Start is the file as it is made, with the values of a goosedit without one.
@@ -35,6 +36,9 @@ indent = 4
 
 # the small picture of the text at the right
 picture = true
+
+# lines too long for the window go on in the next row
+wrap = false
 `
 
 // File is where the settings are.

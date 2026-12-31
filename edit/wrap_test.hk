@@ -1,0 +1,57 @@
+module edit
+
+import "strings"
+import "testing"
+
+func (e Editor) wrapped() string {
+    let mut out []string
+    for r in 0..e.Rows() {
+        let p = e.PieceAt(r)
+        let s, _ = string(e.Doc.Get(p.From, p.To))
+        append(mut out, s)
+        for at in p.From..p.To {
+            if e.RowOf(at) != r || e.In(r, e.Across(at)) != at {
+                return "row " + s
+            }
+        }
+    }
+    return strings.Join(out, "|")
+}
+
+func TestWrap(t mut testing.T) {
+    for c in [][2]string{
+        [2]string{"", ""},
+        [2]string{"ab", "ab"},
+        [2]string{"one two three\nx", "one two |three|x"},
+        [2]string{"abcdefghijklmnopqrst", "abcdefgh|ijklmnop|qrst"},
+        [2]string{"a bcdefghijklmno p", "a |bcdefghi|jklmno p"},
+        [2]string{"12345678 9", "12345678 |9"},
+    } {
+        let mut e = open(c[0])
+        e.Lay(8)
+        if e.wrapped() != c[1] {
+            t.Errorf("%q, not %q", e.wrapped(), c[1])
+        }
+    }
+    let mut e = open("a {\n  one two three\n}\nlast line here")
+    e.Lay(8)
+    if e.wrapped() != "a {|  one |two |three|}|last |line |here" {
+        t.Errorf("%q", e.wrapped())
+    }
+    e.Select(0, 0)
+    e.Move(Motion.Lines(2), false)
+    if e.Sels[0].Head != 10 {
+        t.Errorf("two rows down is %v", e.Sels[0].Head)
+    }
+    e.Move(Motion.Lines(-1), false)
+    let _ = e.Fold()
+    e.Lay(8)
+    if e.wrapped() != "a {|}|last |line |here" {
+        t.Errorf("folded: %q", e.wrapped())
+    }
+    e.Insert([]u8("long long "))
+    e.Move(Motion.Lines(0), false)
+    if e.Rows() != 6 {
+        t.Errorf("after a change: %v rows", e.Rows())
+    }
+}

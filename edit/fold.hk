@@ -38,6 +38,15 @@ func (e Editor) Folded(line i64) bool {
 
 // Row is where line shows; a hidden one, where the line it is under does.
 func (e Editor) Row(line i64) i64 {
+    if len(e.rows) > 0 {
+        let mut l = line
+        for f in e.folds {
+            if line > f.line && line <= f.last {
+                l = f.line
+            }
+        }
+        return e.rows[min(max(l, 0), len(e.rows) - 1)]
+    }
     let mut row = line
     for f in e.folds {
         if line <= f.line {
@@ -50,6 +59,19 @@ func (e Editor) Row(line i64) i64 {
 
 // LineAt is the line of a row.
 func (e Editor) LineAt(row i64) i64 {
+    if len(e.rows) > 0 {
+        let mut a = 0 // the last line that starts at row or before it
+        let mut b = len(e.rows) - 1
+        for b - a > 1 {
+            let m = (a + b) / 2
+            if e.rows[m] <= row {
+                a = m
+            } else {
+                b = m
+            }
+        }
+        return a
+    }
     let mut line = row
     for f in e.folds {
         if line <= f.line {
@@ -61,6 +83,9 @@ func (e Editor) LineAt(row i64) i64 {
 }
 
 func (e Editor) Rows() i64 {
+    if len(e.rows) > 0 {
+        return e.rows[len(e.rows) - 1]
+    }
     let mut rows = e.Doc.Lines()
     for f in e.folds {
         rows -= f.last - f.line

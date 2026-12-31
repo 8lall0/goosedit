@@ -41,6 +41,9 @@ struct Editor {
     Doc     text.Doc
     Sels    []Sel  // in order and apart, never none
     folds   []fold // in order and apart
+    wide    i64    // the columns of a row, 0: as long as the line
+    rows    []i64  // the first row of each line, and how many there are; none when not wrapped
+    laid    [3]i64 // what rows were made for
     done    []step
     undone  []step
     group   i64
@@ -240,6 +243,7 @@ enum Motion {
 // Move moves every caret; with extend the selections stretch along.
 func (e mut Editor) Move(m Motion, extend bool) {
     e.typing = false
+    e.Lay(e.wide)
     for i in 0..len(e.Sels) {
         let s = e.Sels[i]
         let mut to = s.Head
@@ -267,15 +271,15 @@ func (e mut Editor) Move(m Motion, extend bool) {
             Motion.Lines(n) {
                 want = s.want
                 if want < 0 {
-                    want = e.Column(s.Head)
+                    want = e.Across(s.Head)
                 }
-                let row = e.Row(e.Doc.LineOf(s.Head)) + n
+                let row = e.RowOf(s.Head) + n
                 if row < 0 {
                     to = 0
                 } else if row >= e.Rows() {
                     to = e.Doc.Len()
                 } else {
-                    to = e.At(e.LineAt(row), want)
+                    to = e.In(row, want)
                 }
             }
             Motion.LineStart {

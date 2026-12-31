@@ -1107,6 +1107,7 @@ func (a mut App) use() {
         return
     }
     a.view.map = s.Picture
+    a.view.wrap = s.Wrap
     a.u.Look = lookOf(s.Theme)
     if s.Size != a.u.Size {
         a.zoom(s.Size)
@@ -1250,6 +1251,15 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             return
         }
         a.bar(RenameAll, clone(a.old))
+        return
+    }
+    if sym == 'z' && mods & x11.Alt != 0 && !ctrl {
+        a.view.wrap = !a.view.wrap
+        a.set("wrap", fmt.Sprintf("%v", a.view.wrap))
+        if a.view.wrap && a.view.pages[a.view.at].ed.Doc.Len() > edit.MostWrap {
+            a.view.note = "Lines are wrapped in texts up to 1 MB"
+        }
+        a.view.show()
         return
     }
     if sym == x11.Left && mods & x11.Alt != 0 {
@@ -2405,7 +2415,7 @@ func main() error {
     let conn, id = u.Win.Handles()
     u.Win.Icon(goose.Icon())
     u.Look = lookOf(s.Theme)
-    let view = View{ map: s.Picture, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell, face: u.Face }
+    let view = View{ map: s.Picture, wrap: s.Wrap, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell, face: u.Face }
     let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
     if serr != error.No {
         a.view.note = fmt.Sprintf("Settings not used: %v", serr)

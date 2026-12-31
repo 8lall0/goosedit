@@ -117,6 +117,11 @@ keys ctrl+z ctrl+Home F8 Down type:D shift+F8 Down type:E ctrl+F8 Down type:F ct
 is "folded lines are stepped over" <(head -5 "$P/long.txt") $'f0 {\n    x\nD}\nfE1 {\n  F  x'
 ends ctrl+q
 
+python3 -c 'print("word " * 60)' > "$P/wide.txt"; start "$P/wide.txt"
+keys alt+z ctrl+Home Down type:X alt+z ctrl+s wait:0.3
+grep -qE '^(word ){10,30}X(word )+$' "$P/wide.txt" && echo "ok   a long line wrapped, and its second row" || { echo "FAIL wrapped: $(cat "$P/wide.txt")"; fail=1; }
+ends ctrl+q
+
 printf 'l' > "$P/l.txt"; printf 'm' > "$P/m.txt"; printf 'r' > "$P/r.txt"; start "$P" "$P/l.txt" "$P/m.txt" "$P/r.txt"
 keys ctrl+backslash wait:0.3
 ends ctrl+q
