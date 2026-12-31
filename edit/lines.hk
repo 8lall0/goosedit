@@ -153,3 +153,88 @@ func (e mut Editor) Case(upper bool) {
         e.Sels = sels
     }
 }
+
+// SelectLines makes each selection whole lines, with their ends; again, it
+// takes the next line too.
+func (e mut Editor) SelectLines() {
+    e.typing = false
+    for i in 0..len(e.Sels) {
+        let s = e.Sels[i]
+        let from = e.Doc.Start(e.Doc.LineOf(s.From()))
+        let line = e.Doc.LineOf(s.To())
+        let mut to = e.Doc.End(line)
+        if line + 1 < e.Doc.Lines() {
+            to = e.Doc.Start(line + 1)
+        }
+        e.Sels[i] = Sel{ Anchor: from, Head: to, want: -1 }
+    }
+    e.join()
+}
+
+// SplitLines makes a selection of its own of each line of those there are.
+func (e mut Editor) SplitLines() {
+    e.typing = false
+    let mut out []Sel
+    for s in e.Sels {
+        let first = e.Doc.LineOf(s.From())
+        let last = e.Doc.LineOf(s.To())
+        for l in first..last + 1 {
+            let from = max(s.From(), e.Doc.Start(l))
+            let to = min(s.To(), e.Doc.End(l))
+            if l < last || to > from || first == last {
+                append(mut out, Sel{ Anchor: from, Head: to, want: -1 })
+            }
+        }
+    }
+    e.Sels = out
+}
+
+// OpenLine starts a line under the caret's, or above it, as far in.
+func (e mut Editor) OpenLine(above bool) {
+    let mut changes []change
+    let mut sels []Sel
+    let mut shift = 0
+    for r in e.runs() {
+        let mut line = r[1]
+        if above {
+            line = r[0]
+        }
+        let b = e.Doc.Line(line, 65536)
+        let start = clone(b[:blanks(b)])
+        let mut new = slices.Concat([]u8("\n"), start)
+        let mut at = e.Doc.End(line)
+        let mut caret = at + shift + len(new)
+        if above {
+            new = slices.Concat(start, []u8("\n"))
+            at = e.Doc.Start(line)
+            caret = at + shift + len(start)
+        }
+        append(mut sels, Sel{ Anchor: caret, Head: caret, want: -1 })
+        shift += len(new)
+        append(mut changes, change{ at: at, new: new })
+    }
+    e.apply(changes, false)
+    e.done[len(e.done) - 1].after = clone(sels)
+    e.Sels = sels
+}
+
+// SortLines puts the selected lines in order, each group on its own.
+func (e mut Editor) SortLines() {
+    let mut changes []change
+    for r in e.runs() {
+        let from = e.Doc.Start(r[0])
+        let old = e.Doc.Get(from, e.Doc.End(r[1]))
+        let mut parts = bytes.Split(old, []u8("\n"))
+        slices.SortFunc(mut parts, bytes.Compare)
+        let new = bytes.Join(parts, []u8("\n"))
+        if !bytes.Equal(old, new) {
+            append(mut changes, change{ at: from, old: old, new: new })
+        }
+    }
+    let sels = clone(e.Sels)
+    if len(changes) > 0 {
+        e.apply(changes, false)
+        e.done[len(e.done) - 1].after = clone(sels)
+        e.Sels = sels // (the groups are as long as before)
+    }
+}

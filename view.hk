@@ -58,13 +58,14 @@ struct Command {
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [52]Command{
+let AllCommands = [58]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
     Command{ name: "Save as", keys: "Ctrl+Shift+S", sym: 'S', mods: ctrl | shift, menu: 0 },
     Command{ name: "Save all", keys: "Ctrl+Alt+S", sym: 's', mods: ctrl | alt, menu: 0 },
     Command{ name: "Close the tab", keys: "Ctrl+W", sym: 'w', mods: ctrl, menu: 0, line: true },
+    Command{ name: "Open the closed tab again", keys: "Ctrl+Shift+T", sym: 'T', mods: ctrl | shift, menu: 0 },
     Command{ name: "Settings", keys: "Ctrl+,", sym: ',', mods: ctrl, menu: 0, line: true },
     Command{ name: "Quit", keys: "Ctrl+Q", sym: 'q', mods: ctrl, menu: 0, line: true },
     Command{ name: "Undo", keys: "Ctrl+Z", sym: 'z', mods: ctrl, menu: 1 },
@@ -79,6 +80,9 @@ let AllCommands = [52]Command{
     Command{ name: "Move the line up", keys: "Ctrl+Shift+Up", sym: x11.Up, mods: ctrl | shift, menu: 1 },
     Command{ name: "Move the line down", keys: "Ctrl+Shift+Down", sym: x11.Down, mods: ctrl | shift, menu: 1 },
     Command{ name: "Join the next line", keys: "Ctrl+J", sym: 'j', mods: ctrl, menu: 1 },
+    Command{ name: "Line below", keys: "Ctrl+Enter", sym: x11.Return, mods: ctrl, menu: 1 },
+    Command{ name: "Line above", keys: "Ctrl+Shift+Enter", sym: x11.Return, mods: ctrl | shift, menu: 1 },
+    Command{ name: "Sort the lines", keys: "F9", sym: x11.F9, menu: 1 },
     Command{ name: "Delete the line", keys: "Ctrl+Shift+K", sym: 'K', mods: ctrl | shift, menu: 1 },
     Command{ name: "Upper case", keys: "Ctrl+Shift+U", sym: 'U', mods: ctrl | shift, menu: 1, line: true },
     Command{ name: "Lower case", keys: "Ctrl+U", sym: 'u', mods: ctrl, menu: 1 },
@@ -86,6 +90,8 @@ let AllCommands = [52]Command{
     Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2, menu: 1 },
     Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl, menu: 2 },
     Command{ name: "Select the next same word", keys: "Ctrl+D", sym: 'd', mods: ctrl, menu: 2 },
+    Command{ name: "Select the line", keys: "Ctrl+L", sym: 'l', mods: ctrl, menu: 2 },
+    Command{ name: "Split into lines", keys: "Ctrl+Shift+L", sym: 'L', mods: ctrl | shift, menu: 2 },
     Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: x11.Up, mods: alt | shift, menu: 2, line: true },
     Command{ name: "Caret on the line below", keys: "Alt+Shift+Down", sym: x11.Down, mods: alt | shift, menu: 2 },
     Command{ name: "Escape", keys: "Escape", sym: x11.Escape, menu: 2, line: true },

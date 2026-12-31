@@ -63,6 +63,7 @@ enum Event {
     Slide(i64)            // wheel steps sideways, right is positive
     Press(i64, i64, i64)  // the left button went down at x, y, with the modifiers held
     Menu(i64, i64, i64)   // the right button, as Press
+    Middle(i64, i64)      // the middle button
     Move(i64, i64)        // the mouse, with the button down or not
     Release
     Paste([]u8) // the clipboard's text, after AskPaste
@@ -91,6 +92,7 @@ let F2 = 0xffbf
 let F3 = 0xffc0
 let F4 = 0xffc1
 let F5 = 0xffc2
+let F9 = 0xffc6
 let F6 = 0xffc3
 let Slash = 0xffaf // on the number pad
 let F12 = 0xffc9
@@ -226,6 +228,9 @@ func (w mut Window) read(e i64) Event {
             match b[1] {
                 1 {
                     return Event.Press(i16at(b, 24), i16at(b, 26), state & 0xff)
+                }
+                2 {
+                    return Event.Middle(i16at(b, 24), i16at(b, 26))
                 }
                 3 {
                     return Event.Menu(i16at(b, 24), i16at(b, 26), state & 0xff)

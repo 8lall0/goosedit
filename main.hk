@@ -80,6 +80,7 @@ struct App {
     warned   bool // closing with changes was tried once
     quit     bool
     dragging bool
+    closed   []Spot        // tabs closed, the last one last
     tabbing  bool          // a tab is dragged, the one shown
     keeper   []keep.Keeper // none when nothing is kept
     names    i64           // how many names it was given
@@ -706,6 +707,9 @@ func (a mut App) closeTab(i i64) {
         a.view.note = "NOT SAVED: Ctrl+S saves, closing again throws the changes away"
         return
     }
+    if a.view.pages[i].file != "" {
+        append(mut a.closed, Spot{ File: a.view.pages[i].file, At: a.view.pages[i].ed.Sels[0].Head })
+    }
     a.forget(i)
     a.letGo(i)
     if len(a.view.pages) == 1 {
@@ -964,6 +968,26 @@ func (a mut App) command(sym i64, shift bool) bool {
         'r' {
             a.symbols()
         }
+        'T' {
+            if len(a.closed) == 0 {
+                a.view.note = "No tab was closed"
+                return true
+            }
+            let last = a.closed[len(a.closed) - 1]
+            a.open(last.File)
+            a.goAt(last.At)
+            truncate(mut a.closed, len(a.closed) - 1)
+        }
+        'l' {
+            a.view.pages[a.view.at].ed.SelectLines()
+        }
+        'L' {
+            a.view.pages[a.view.at].ed.SplitLines()
+        }
+        x11.Return, x11.Enter {
+            a.view.pages[a.view.at].ed.OpenLine(shift)
+            a.view.show()
+        }
         '+', '=', x11.Plus {
             a.size(a.u.Size + 1.0)
         }
@@ -1197,6 +1221,9 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             }
             return
         }
+        x11.F9 {
+            a.view.pages[a.view.at].ed.SortLines()
+        }
         x11.F3 {
             a.bar(Find, clone(a.query))
             a.answered(extend)
@@ -1344,7 +1371,8 @@ func (a mut App) choose() {
         a.view.pick = 0
         return
     }
-    a.view.found = tree.Match(a.view.files, a.view.field.Text(), 12)
+    let name, _, _ = strings.Cut(a.view.field.Text(), ":") // name:12 goes to its line 12
+    a.view.found = tree.Match(a.view.files, name, 12)
     a.view.pick = 0
 }
 
@@ -1382,6 +1410,10 @@ func (a mut App) goTo(sym i64) bool {
             } else if n > 0 {
                 a.view.prompt = ""
                 a.open(filepath.Join(a.view.tree.Entries[0].Path, a.view.found[a.view.pick]))
+                let _, line, ok = strings.Cut(a.view.field.Text(), ":")
+                if ok {
+                    a.line(line)
+                }
             }
         }
         x11.TabKey {
@@ -2160,6 +2192,12 @@ func (a mut App) take(e x11.Event) {
                     a.view.pages[a.view.at].ed.Select(at, at)
                 }
                 a.view.menu = Menu{ open: true, kind: OnText, x: f64(x), y: f64(y), pick: -1 }
+            }
+        }
+        x11.Event.Middle(x, y) {
+            let hit = a.u.At(f64(x), f64(y))
+            if (hit.Id == "tab" || hit.Id == "close") && a.view.prompt == "" && !a.view.menu.open {
+                a.closeTab(hit.Row)
             }
         }
         x11.Event.Move(x, y) {

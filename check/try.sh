@@ -97,6 +97,10 @@ ends ctrl+q
 printf 'a\n' > "$P/a.txt"; printf 'b\n' > "$P/b.txt"; start "$P/a.txt" "$P/b.txt"
 keys click:30,48 drag:60,48 drag:140,48 up wait:0.2 menu:30,48 wait:0.2 move:60,108 click:60,108 up wait:0.2 type:X ctrl+Tab type:Y ctrl+s wait:0.3
 is "a tab dragged, and the ones after it closed" "$P/b.txt" $'XYb'
+printf 'a\n' > "$P/a.txt"; keys ctrl+shift+t wait:0.2 type:Q ctrl+s wait:0.2
+is "the closed tab again" "$P/a.txt" "Qa"
+keys middle:30,48 wait:0.2 ctrl+End type:c Return type:b Up ctrl+l ctrl+l F9 ctrl+Home ctrl+Return type:i ctrl+s wait:0.3
+is "the middle button closes a tab; lines sorted, and a new one" "$P/a.txt" $'Qa\ni\nb\nc'
 ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
