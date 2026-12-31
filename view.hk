@@ -225,7 +225,8 @@ struct View {
     pairFor [3]i64 // the edit, caret and tab that pair is for
     pair    [2]i64 // the bracket at the caret and its match
     lineH   f64
-    cell    f64  // a character's width
+    cell    f64 // a character's width
+    face    ui.Face
     map     bool // the small picture of the text at the right
 }
 
@@ -555,7 +556,7 @@ func (v mut View) build(u mut ui.Ui) bool {
         whole = v.half(false, mut u)
         v.at = at
         let side = v.sideW()
-        u.Box(side + math.Floor((w - side) / 2.0) - 1.0, v.barH(), 1.0, v.h, u.Look.Faint)
+        u.Box(side + math.Floor((w - side) / 2.0) - 1.0, v.barH(), 1.0, v.h, u.Look.Edge)
     }
     whole = v.half(true, mut u) && whole
     if v.panel.open {
@@ -569,7 +570,7 @@ func (v mut View) build(u mut ui.Ui) bool {
         let mut r = u.Window()
         let bar = r.Bottom(v.lineH + 10.0)
         u.Area("bar", -1, bar)
-        u.Fill(bar, u.Look.Now)
+        u.Fill(bar, u.Look.Side)
         let mut left = w - ui.Pad
         if v.finding() {
             for i, name in Hows {
@@ -577,7 +578,7 @@ func (v mut View) build(u mut ui.Ui) bool {
                 let b = ui.Rect{ X: left, Y: bar.Y + 3.0, W: f64(len(name) + 2) * v.cell - 3.0, H: v.lineH + 4.0 }
                 let mut ink = u.Look.Faint
                 if [3]bool{v.how.Case, v.how.Word, v.how.Re}[i] {
-                    u.Fill(b, u.Look.Mark)
+                    u.Round(b, 5, u.Look.Mark)
                     ink = u.Look.Ink
                 }
                 u.Text([]u8(name), b.X + v.cell - 1.5, bar.Y + 5.0, w, ink)
@@ -601,13 +602,13 @@ func (v mut View) build(u mut ui.Ui) bool {
             note, ink = v.wrong(u.Look)
         }
         let y = v.h - v.lineH - 10.0
-        u.Box(0.0, y, w, v.lineH + 10.0, u.Look.Now)
+        u.Box(0.0, y, w, v.lineH + 10.0, u.Look.Side)
         let state = v.state()
-        let x = w - ui.Pad - f64(edit.Width([]u8(state))) * v.cell
+        let x = w - ui.Pad - v.face.Wide([]u8(state))
         if note != "" {
-            u.Text([]u8(note), ui.Pad, y + 5.0, x - v.cell, ink)
+            let _ = u.Say([]u8(note), ui.Pad, y + 5.0, x - v.cell, ink)
         }
-        u.Text([]u8(state), x, y + 5.0, w, u.Look.Faint)
+        let _ = u.Say([]u8(state), x, y + 5.0, w, u.Look.Faint)
     }
     if v.choosing() {
         v.chooser(mut u)
@@ -739,7 +740,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
         let mut line = v.pages[v.at].ed.Doc.Get(start, min(end, start + most))
         if v.pages[v.at].ed.Folded(i) {
             let r = ui.Rect{ X: left + f64(v.pages[v.at].ed.Column(end) + 1) * v.cell, Y: y + 2.0, W: 3.0 * v.cell, H: v.lineH - 4.0 }
-            u.Fill(r, u.Look.Mark)
+            u.Round(r, 4, u.Look.Mark)
             u.Text([]u8("..."), r.X, y, r.X + r.W, u.Look.Ink)
             u.Area("folded", i, r)
         }
@@ -994,7 +995,7 @@ func (v View) fitting() []problems.Item {
 
 // tabWidth is the width of a page's tab.
 func (v View) tabWidth(p Page) f64 {
-    return f64(min(edit.Width([]u8(p.title())), 30) + 3) * v.cell + ui.Pad
+    return math.Floor(min(v.face.Wide([]u8(p.title())), 30.0 * v.cell) + 3.0 * v.cell + ui.Pad)
 }
 
 // tabStart is where the first tab starts: moved left when the shown one would
@@ -1023,8 +1024,7 @@ func (v View) told(u mut ui.Ui) {
         y = v.tip.y + v.lineH
     }
     let r = ui.Rect{ X: max(min(v.tip.x, v.w - w - 4.0), 4.0), Y: y, W: w, H: h }
-    u.Fill(r.Inset(-1.0), u.Look.Faint)
-    u.Fill(r, u.Look.Side)
+    u.Float(r)
     for i in 0..n {
         u.Text([]u8(v.tip.lines[i]), r.X + v.cell, r.Y + 4.0 + f64(i) * v.lineH, r.X + r.W, u.Look.Ink)
     }
@@ -1095,7 +1095,7 @@ func (v View) offers() []Command {
 func (v mut View) unfold(i i64) {
     let mut x = 0.0
     for m in Menus[:i] {
-        x += f64(len(m) + 2) * v.cell
+        x += v.face.Wide([]u8(m)) + 2.0 * ui.Pad
     }
     v.menu = Menu{ open: true, kind: i, pick: -1, x: x, y: v.barH() }
 }
@@ -1103,17 +1103,20 @@ func (v mut View) unfold(i i64) {
 // menus draws the menu bar: "menus".
 func (v View) menus(u mut ui.Ui) {
     let bar = ui.Rect{ W: v.w, H: v.barH() }
-    u.Fill(bar, u.Look.Now)
+    u.Fill(bar, u.Look.Side)
     let mut x = 0.0
     for i, m in Menus {
-        let w = f64(len(m) + 2) * v.cell
+        let w = v.face.Wide([]u8(m)) + 2.0 * ui.Pad
         let r = ui.Rect{ X: x, W: w, H: bar.H }
         if v.menu.open && v.menu.kind == i {
-            u.Fill(r, u.Look.Mark)
+            u.Round(ui.Rect{ X: x + 3.0, Y: 3.0, W: w - 6.0, H: bar.H - 6.0 }, 5, u.Look.Mark)
         }
-        u.Text([]u8(m), x + v.cell, 3.0, x + w, u.Look.Ink)
-        let letter = strings.IndexByte(strings.ToLower(m), Letters[i])
-        u.Box(x + f64(1 + letter) * v.cell, v.lineH + 1.0, v.cell, 1.0, u.Look.Faint)
+        let _ = u.Say([]u8(m), x + ui.Pad, 3.0, x + w, u.Look.Ink)
+        if v.menu.open {
+            // the letter that opens it with Alt
+            let letter = strings.IndexByte(strings.ToLower(m), Letters[i])
+            u.Box(x + ui.Pad + v.face.Wide([]u8(m[:letter])), v.lineH + 1.0, v.face.Wide([]u8(m[letter:letter + 1])), 1.0, u.Look.Faint)
+        }
         u.Area("menus", i, r)
         x += w
     }
@@ -1123,12 +1126,12 @@ func (v View) menus(u mut ui.Ui) {
 func (v View) choices(u mut ui.Ui) {
     let items = v.offers()
     let n = len(items)
-    let mut cols = 0
+    let mut wide = 0.0
     for c in items {
-        cols = max(cols, len(c.name) + len(c.keys))
+        wide = max(wide, v.face.Wide([]u8(c.name)) + v.face.Wide([]u8(c.keys)))
     }
     let tall = v.lineH + 4.0
-    let w = f64(cols + 6) * v.cell
+    let w = wide + 5.0 * v.cell + 2.0 * ui.Pad
     let r = ui.Rect{ X: max(min(v.menu.x, v.w - w), 0.0), Y: max(min(v.menu.y, v.h - tall * f64(n)), 0.0), W: w, H: tall * f64(n) }
     u.Panel("menu", r)
     let mut at = 0.0
@@ -1140,10 +1143,10 @@ func (v View) choices(u mut ui.Ui) {
             ink = u.Look.Ink
         }
         if c.line {
-            u.Box(row.X, row.Y, w, 1.0, u.Look.Faint)
+            u.Box(row.X + ui.Pad, row.Y, w - 2.0 * ui.Pad, 1.0, u.Look.Edge)
         }
-        u.Text([]u8(c.name), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Ink)
-        u.Text([]u8(c.keys), row.X + w - ui.Pad - f64(len(c.keys)) * v.cell, row.Y + 2.0, row.X + w, ink)
+        let _ = u.Say([]u8(c.name), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Ink)
+        let _ = u.Say([]u8(c.keys), row.X + w - ui.Pad - v.face.Wide([]u8(c.keys)), row.Y + 2.0, row.X + w, ink)
     }
     u.EndList(l)
 }
@@ -1161,7 +1164,7 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
         let r = ui.Rect{ X: x, Y: bar.Y, W: v.tabWidth(v.pages[i]), H: bar.H }
         let mut ink = u.Look.Faint
         if i == v.at {
-            u.Box(r.X, r.Y, r.W - 1.0, r.H, u.Look.Back)
+            u.Round(ui.Rect{ X: r.X + 2.0, Y: r.Y + 4.0, W: r.W - 4.0, H: r.H + 8.0 }, 7, u.Look.Back)
             if focus || !v.split() {
                 ink = u.Look.Ink
             }
@@ -1170,8 +1173,8 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
         if v.pages[i].ed.Changed() {
             sign = "•"
         }
-        u.Text([]u8(v.pages[i].title()), x + ui.Pad, r.Y + 6.0, x + r.W - 3.0 * v.cell, ink)
-        u.Text([]u8(sign), x + r.W - 1.6 * v.cell, r.Y + 6.0, v.w, u.Look.Faint)
+        let _ = u.Say([]u8(v.pages[i].title()), x + ui.Pad, r.Y + 7.0, x + r.W - 2.2 * v.cell, ink)
+        let _ = u.Say([]u8(sign), x + r.W - 2.0 * v.cell, r.Y + 7.0, v.w, u.Look.Faint)
         u.Area("tab", i, r)
         u.Area("close", i, ui.Rect{ X: x + r.W - 2.0 * v.cell - 2.0, Y: r.Y, W: 2.0 * v.cell + 2.0, H: r.H })
         x += r.W
@@ -1187,16 +1190,17 @@ func (v mut View) sidebar(u mut ui.Ui) {
     for i in l.First..l.Last {
         let e = clone(v.tree.Entries[i])
         let row = u.Row(l, i, e.Path == v.pages[v.at].file)
-        let mut name = "  " + e.Name
-        let mut ink = u.Look.Ink
+        let x = ui.Pad + f64(e.Depth) * v.cell * 1.5
         if e.Dir {
-            ink = u.Look.Type
-            name = "+ " + e.Name
+            let mut sign = "▸"
             if e.Open {
-                name = "- " + e.Name
+                sign = "▾"
             }
+            u.Text([]u8(sign), x, row.Y, row.W, u.Look.Faint)
         }
-        u.Text([]u8(name), ui.Pad + f64(e.Depth) * v.cell * 1.5, row.Y, row.W - v.cell * 1.5, ink)
+        let side = math.Floor(v.lineH * 0.66)
+        u.Icon(filepath.Ext(e.Name), e.Dir, x + v.cell * 1.6, row.Y + math.Floor((row.H - side) / 2.0), side)
+        let _ = u.Say([]u8(e.Name), x + v.cell * 2.4 + side, row.Y, row.W - v.cell * 1.5, u.Look.Ink)
     }
     u.EndList(l)
 }
@@ -1207,8 +1211,8 @@ func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
     u.Fill(r, u.Look.Side)
     u.Area("panel", -1, r)
     let head = r.Top(v.lineH + 4.0)
-    u.Fill(head, u.Look.Now)
-    u.Text([]u8(v.panel.title), head.X + ui.Pad, head.Y + 2.0, head.X + head.W - ui.Pad, u.Look.Ink)
+    u.Box(r.X, head.Y, r.W, 1.0, u.Look.Edge)
+    let _ = u.Say([]u8(v.panel.title), head.X + ui.Pad, head.Y + 2.0, head.X + head.W - ui.Pad, u.Look.Faint)
     if v.panel.follow {
         v.panel.at = f64(len(v.panel.rows)) * v.lineH
     }
@@ -1237,10 +1241,10 @@ func (v mut View) chooser(u mut ui.Ui) {
     r.H = min(r.H, tall * f64(max(len(v.found), 1) + 1) + 8.0)
     u.Panel("chooser", r)
     let head = r.Top(tall + 4.0)
-    u.Fill(head, u.Look.Now)
+    u.Box(head.X, head.Y + head.H - 1.0, head.W, 1.0, u.Look.Edge)
     u.Field("field", ui.Rect{ X: head.X + ui.Pad, Y: head.Y + 4.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
     if len(v.found) == 0 {
-        u.Text([]u8("nothing"), r.X + ui.Pad, r.Y + 2.0, r.X + w, u.Look.Faint)
+        let _ = u.Say([]u8("nothing"), r.X + ui.Pad, r.Y + 2.0, r.X + w, u.Look.Faint)
         return
     }
     ui.Follow(v.pick, tall, r.H, mut v.foundAt)
@@ -1255,22 +1259,22 @@ func (v mut View) chooser(u mut ui.Ui) {
                     keys = c.keys
                 }
             }
-            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Ink)
-            u.Text([]u8(keys), row.X + w - ui.Pad - f64(len(keys)) * v.cell, row.Y + 2.0, row.X + w, u.Look.Faint)
+            let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Ink)
+            let _ = u.Say([]u8(keys), row.X + w - ui.Pad - v.face.Wide([]u8(keys)), row.Y + 2.0, row.X + w, u.Look.Faint)
             continue
         }
         if v.prompt == OpenAt {
             if path == "." {
-                u.Text([]u8("Open this folder"), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Caret)
+                let _ = u.Say([]u8("Open this folder"), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Caret)
             } else if strings.HasSuffix(path, "/") {
-                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Type)
+                let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Type)
             } else {
-                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
+                let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
             }
             continue
         }
         if v.prompt == GoToSymbol {
-            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
+            let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
             continue
         }
         let name = filepath.Base(path)
@@ -1278,8 +1282,8 @@ func (v mut View) chooser(u mut ui.Ui) {
         if dir == "." {
             dir = ""
         }
-        u.Text([]u8(name), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
-        u.Text([]u8(dir), row.X + ui.Pad + f64(edit.Width([]u8(name)) + 2) * v.cell, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Faint)
+        let _ = u.Say([]u8(name), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
+        let _ = u.Say([]u8(dir), row.X + ui.Pad + v.face.Wide([]u8(name)) + 2.0 * v.cell, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Faint)
     }
     u.EndList(l)
 }
@@ -1306,8 +1310,7 @@ func (v View) offer(left f64, shift f64, u mut ui.Ui) {
         y = line - tall - 2.0
     }
     let r = ui.Rect{ X: x, Y: y, W: w, H: tall }
-    u.Fill(r.Inset(-1.0), u.Look.Faint)
-    u.Fill(r, u.Look.Side)
+    u.Float(r)
     let mut at = 0.0
     let l = u.List("offer", r, len(items), v.lineH, mut at)
     for k, i in items {

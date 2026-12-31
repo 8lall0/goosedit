@@ -35,6 +35,7 @@ struct Look {
     Now     u32 // the line of the caret, titles
     Ink     u32
     Faint   u32
+    Edge    u32 // around what floats, between parts
     Mark    u32 // selected
     Caret   u32
     Bar     u32
@@ -53,7 +54,8 @@ let Dark = Look{
     Side: 0xff1d1713,
     Now: 0xff2a221d,
     Ink: 0xffd4c8c0,
-    Faint: 0xff6e5f56,
+    Faint: 0xff85766c,
+    Edge: 0xff3a302a,
     Mark: 0xff5a4028,
     Caret: 0xff66b8f0,
     Bar: 0x60a09088,
@@ -73,6 +75,7 @@ let Light = Look{
     Now: 0xffe6ecef,
     Ink: 0xff3a302b,
     Faint: 0xff8a8079,
+    Edge: 0xffd2d6d8,
     Mark: 0xfff0d4b4,
     Caret: 0xff1c62c4,
     Bar: 0x60706058,
@@ -177,6 +180,11 @@ struct Ui {
     more   []font.Font // for characters it lacks
     names  []string    // their files
     slots  map[rune]slot
+    label  font.Font // of the interface: menus, tabs, lists
+    words  map[rune]slot
+    discs  map[i64]slot
+    under  f64 // as base, for label
+    Face   Face
     x      i64 // the next free place in the sheet
     y      i64
     row    i64 // the height of the row being filled
@@ -223,6 +231,8 @@ func Open(title string, w i64, h i64, name string, size f64, check bool) (Ui, er
         wanted = "monospace:fontformat=TrueType"
     }
     thread.Spawn(loadFont(wanted, fonts))
+    let labels = make(chan loaded, 1)
+    thread.Spawn(loadFont("sans:fontformat=TrueType", labels))
     let win, ?werr = x11.Open(title, w, h, check)
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, w, h, check)
@@ -230,8 +240,13 @@ func Open(title string, w i64, h i64, name string, size f64, check bool) (Ui, er
     if got.err != error.No {
         return Ui{}, errors.Wrap(got.err, "the font")
     }
+    let mut said, _ = recv(labels)
+    if said.err != error.No {
+        return Ui{}, errors.Wrap(said.err, "the interface's font")
+    }
     let f = take(mut got.font)
-    let mut u = Ui{ Win: win, Look: Dark, W: f64(w), H: f64(h), gpu: out, font: f }
+    let l = take(mut said.font)
+    let mut u = Ui{ Win: win, Look: Dark, W: f64(w), H: f64(h), gpu: out, font: f, label: l }
     u.Zoom(size)
     return u, error.No
 }
@@ -246,6 +261,8 @@ func (u mut Ui) Zoom(size f64) {
     u.LineH = math.Ceil(tall * 1.15)
     u.base = (u.LineH - tall) / 2.0 + asc
     u.slots = map[rune]slot{} // to be drawn again
+    u.discs = map[i64]slot{}
+    u.face()
     u.x = 0
     u.y = 0
     u.row = 0
@@ -489,8 +506,7 @@ func (u mut Ui) Colored(b []u8, x f64, y f64, to f64, color u32, spans []Span) {
 // id with Row -2.
 func (u mut Ui) Panel(id string, r Rect) {
     u.Area(id, -2, u.Window())
-    u.Fill(r.Inset(-1.0), u.Look.Faint)
-    u.Fill(r, u.Look.Side)
+    u.Float(r)
     u.Area(id, -1, r)
 }
 
@@ -534,7 +550,7 @@ func (u mut Ui) List(id string, r Rect, count i64, tall f64, at mut f64) List {
 func (u mut Ui) Row(l List, i i64, chosen bool) Rect {
     let r = Rect{ X: l.Rect.X, Y: math.Floor(l.Rect.Y + f64(i) * l.Tall - l.at), W: l.Rect.W, H: l.Tall }
     if chosen {
-        u.Fill(r, u.Look.Mark)
+        u.Round(Rect{ X: r.X + 5.0, Y: r.Y, W: r.W - 10.0, H: r.H }, 5, u.Look.Mark)
     }
     u.Area(l.Id, i, r)
     return r
@@ -554,7 +570,7 @@ func Thumb(h f64, all f64) f64 {
 func (u mut Ui) Scrollbar(r Rect, all f64, at f64) {
     if all > r.H {
         let size = Thumb(r.H, all)
-        u.Box(r.X + r.W - 9.0, r.Y + (r.H - size) * at / (all - r.H), 7.0, size, u.Look.Bar)
+        u.Round(Rect{ X: r.X + r.W - 9.0, Y: r.Y + 2.0 + (r.H - size) * at / (all - r.H), W: 6.0, H: size - 4.0 }, 3, u.Look.Bar)
     }
 }
 

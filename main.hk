@@ -1120,6 +1120,7 @@ func (a mut App) zoom(size f64) {
     a.u.Zoom(max(min(size, 48.0), 7.0))
     a.view.lineH = a.u.LineH
     a.view.cell = a.u.Cell
+    a.view.face = a.u.Face
     for i in 0..len(a.view.pages) { // the same lines stay in the window
         a.view.pages[i].top *= a.view.lineH / was
         a.view.pages[i].goal = a.view.pages[i].top
@@ -2404,7 +2405,7 @@ func main() error {
     let conn, id = u.Win.Handles()
     u.Win.Icon(goose.Icon())
     u.Look = lookOf(s.Theme)
-    let view = View{ map: s.Picture, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
+    let view = View{ map: s.Picture, pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell, face: u.Face }
     let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title, usual: s.Indent }
     if serr != error.No {
         a.view.note = fmt.Sprintf("Settings not used: %v", serr)

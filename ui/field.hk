@@ -38,8 +38,8 @@ func (f mut Field) Key(sym i64, mods i64, typed string) bool {
 // Field draws f in r after label.
 func (u mut Ui) Field(id string, r Rect, label string, f Field) {
     let mut left = r
-    let name = left.Left(f64(edit.Width([]u8(label))) * u.Cell)
-    u.Text([]u8(label), name.X, name.Y, name.X + name.W, u.Look.Ink)
+    let name = left.Left(u.Face.Wide([]u8(label)))
+    let _ = u.Say([]u8(label), name.X, name.Y, name.X + name.W, u.Look.Faint)
     u.Area(id, 0, left)
     u.Clip(left)
     let b = f.Ed.Doc.Get(0, f.Ed.Doc.Len())

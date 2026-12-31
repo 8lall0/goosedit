@@ -1,0 +1,225 @@
+module ui
+
+import "edit"
+import "goose"
+import "gpu"
+
+import "math"
+import "unicode/utf8"
+
+// Face is how wide the letters of the interface's font are.
+struct Face {
+    wide  [384]f64
+    other f64 // a column of the text's font, for the rest
+}
+
+// Wide is how wide b is, written by Say.
+func (f Face) Wide(b []u8) f64 {
+    let mut w = 0.0
+    let mut i = 0
+    for i < len(b) {
+        let r, n = utf8.DecodeRune(b[i:])
+        i += n
+        w += f.advance(r)
+    }
+    return math.Ceil(w)
+}
+
+func (f Face) advance(r rune) f64 {
+    if i64(r) < len(f.wide) && f.wide[i64(r)] > 0.0 {
+        return f.wide[i64(r)]
+    }
+    return f64(edit.Cells(r)) * f.other
+}
+
+// face makes the interface's font as big as goes with the text's.
+func (u mut Ui) face() {
+    u.words = map[rune]slot{}
+    u.Face = Face{ other: u.Cell }
+    let f = mut u.label
+    let scale = u.Size / f64(f.Units)
+    for r in 32..len(u.Face.wide) {
+        let g = f.Index(rune(r))
+        if g != 0 {
+            u.Face.wide[r] = f64(f.Advance(g)) * scale
+        }
+    }
+    let asc = f64(f.Ascent) * scale
+    u.under = (u.LineH - asc + f64(f.Descent) * scale) / 2.0 + asc
+}
+
+func (u mut Ui) letter(r rune) slot {
+    let s, found = u.words.get(r)
+    if found {
+        return s
+    }
+    let d = u.label.Draw(u.label.Index(r), u.Size)
+    let mut made = u.keep(d.W, d.H, d.Pix)
+    made.left = f32(d.Left)
+    made.top = f32(d.Top)
+    u.words.set(r, made)
+    return made
+}
+
+// Say writes b in the interface's font at x, y, not past the pixel to; what
+// does not fit ends with dots. It gives where it ends.
+func (u mut Ui) Say(b []u8, x f64, y f64, to f64, color u32) f64 {
+    let dots = []u8("…")
+    let mut end = to
+    let short = x + u.Face.Wide(b) > to + 0.5
+    if short {
+        end -= u.Face.Wide(dots)
+    }
+    let mut at = x
+    let mut i = 0
+    for i < len(b) {
+        let r, n = utf8.DecodeRune(b[i:])
+        i += n
+        let wide = u.Face.advance(r)
+        if at + wide > end + 0.5 {
+            break
+        }
+        u.sign(r, at, y, color)
+        at += wide
+    }
+    if short && end > x {
+        u.sign('…', at, y, color)
+        at += u.Face.Wide(dots)
+    }
+    return at
+}
+
+func (u mut Ui) sign(r rune, x f64, y f64, color u32) {
+    if r == ' ' {
+        return
+    }
+    if i64(r) >= len(u.Face.wide) || u.Face.wide[i64(r)] == 0.0 {
+        let mut b [4]u8
+        let n = utf8.EncodeRune(mut b[:], r)
+        u.Text(b[:n], x, y, x + 2.0 * u.Cell, color)
+        return
+    }
+    let s = u.letter(r)
+    u.piece(s, 0.0, 0.0, Rect{ X: math.Floor(x + 0.5) + f64(s.left), Y: math.Floor(y + u.under + 0.5) - f64(s.top), W: f64(s.w), H: f64(s.h) }, color)
+}
+
+// piece draws the part of a glyph at dx, dy that is as large as whole there.
+func (u mut Ui) piece(s slot, dx f64, dy f64, whole Rect, color u32) {
+    let seen = u.clip().And(whole)
+    if seen.W > 0.0 && seen.H > 0.0 {
+        append(mut u.quads, gpu.Quad{ X: f32(seen.X), Y: f32(seen.Y), W: f32(seen.W), H: f32(seen.H), U: s.u + f32(dx + seen.X - whole.X), V: s.v + f32(dy + seen.Y - whole.Y), Color: color })
+    }
+}
+
+// disc is a circle of radius r pixels in the sheet.
+func (u mut Ui) disc(r i64) slot {
+    let s, found = u.discs.get(r)
+    if found {
+        return s
+    }
+    let mut pix = make([]u8, 4 * r * r)
+    for y in 0..2 * r {
+        for x in 0..2 * r {
+            let dx = f64(x - r) + 0.5
+            let dy = f64(y - r) + 0.5
+            let in = max(min(f64(r) - math.Sqrt(dx * dx + dy * dy) + 0.5, 1.0), 0.0)
+            pix[y * 2 * r + x] = u8(in * 255.0)
+        }
+    }
+    let made = u.keep(2 * r, 2 * r, pix)
+    u.discs.set(r, made)
+    return made
+}
+
+// Round fills a rectangle with corners of radius pixels.
+func (u mut Ui) Round(at Rect, radius i64, color u32) {
+    let r = Rect{ X: math.Floor(at.X), Y: math.Floor(at.Y), W: math.Floor(at.W), H: math.Floor(at.H) }
+    let k = min(radius, min(i64(r.W), i64(r.H)) / 2)
+    if k <= 0 {
+        u.Fill(r, color)
+        return
+    }
+    let c = f64(k)
+    let s = u.disc(k)
+    u.piece(s, 0.0, 0.0, Rect{ X: r.X, Y: r.Y, W: c, H: c }, color)
+    u.piece(s, c, 0.0, Rect{ X: r.X + r.W - c, Y: r.Y, W: c, H: c }, color)
+    u.piece(s, 0.0, c, Rect{ X: r.X, Y: r.Y + r.H - c, W: c, H: c }, color)
+    u.piece(s, c, c, Rect{ X: r.X + r.W - c, Y: r.Y + r.H - c, W: c, H: c }, color)
+    u.Box(r.X + c, r.Y, r.W - 2.0 * c, r.H, color)
+    u.Box(r.X, r.Y + c, c, r.H - 2.0 * c, color)
+    u.Box(r.X + r.W - c, r.Y + c, c, r.H - 2.0 * c, color)
+}
+
+// Float is a rounded box over the rest, with its shadow.
+func (u mut Ui) Float(r Rect) {
+    for i in 1..9 {
+        let mut s = r.Inset(-f64(i) * 1.5)
+        s.Y += 4.0
+        u.Round(s, 8 + i, 0x0a000000)
+    }
+    u.Round(r.Inset(-1.0), 9, u.Look.Edge)
+    u.Round(r, 8, u.Look.Now)
+}
+
+let Page u32 = 0xff9a8d84
+
+// Icon is the picture of a file in a square of side pixels: of a folder, or by
+// the end of its name.
+func (u mut Ui) Icon(kind string, folder bool, x f64, y f64, side f64) {
+    if folder {
+        let h = math.Floor(side * 0.72)
+        let top = y + math.Floor((side - h) / 2.0)
+        u.Round(Rect{ X: x, Y: top - 1.0, W: side * 0.5, H: h }, 2, 0xff5fa8d8)
+        u.Round(Rect{ X: x, Y: top + 1.0, W: side, H: h }, 2, 0xff78c0ea)
+        return
+    }
+    if kind == ".hk" {
+        // the goose, each row's pixels of a color together
+        let step = side / f64(goose.Side)
+        for py in 0..goose.Side {
+            let mut from = 0
+            for px in 1..goose.Side + 1 {
+                if px < goose.Side && goose.Pixel(px, py) == goose.Pixel(from, py) {
+                    continue
+                }
+                let c = goose.Pixel(from, py)
+                let ax = math.Floor(x + f64(from) * step + 0.5)
+                let ay = math.Floor(y + f64(py) * step + 0.5)
+                if c != 0 {
+                    u.Box(ax, ay, math.Floor(x + f64(px) * step + 0.5) - ax, math.Floor(y + f64(py + 1) * step + 0.5) - ay, c & 0xff00ff00 | (c & 0xff) << 16 | c >> 16 & 0xff)
+                }
+                from = px
+            }
+        }
+        return
+    }
+    let mut color = Page
+    match kind {
+        ".md", ".txt" {
+            color = 0xffd8a070
+        }
+        ".mod", ".toml", ".json", ".yml", ".yaml", ".ini", ".cfg" {
+            color = 0xff58b8d8
+        }
+        ".c", ".h", ".cpp", ".go", ".rs", ".js", ".ts", ".kt", ".java" {
+            color = 0xffd09060
+        }
+        ".py", ".sh" {
+            color = 0xff70b868
+        }
+        ".html", ".css", ".xml", ".svg" {
+            color = 0xff5078e0
+        }
+        ".png", ".jpg", ".jpeg", ".gif", ".ico" {
+            color = 0xffc078b0
+        }
+        else {
+        }
+    }
+    let w = math.Floor(side * 0.75)
+    let left = x + math.Floor((side - w) / 2.0)
+    u.Round(Rect{ X: left, Y: y, W: w, H: side }, 2, color)
+    for i in 0..3 {
+        u.Box(left + 3.0, y + math.Floor(side * (0.3 + 0.2 * f64(i))), w - 6.0 - f64(i % 2) * 2.0, 1.0, 0xb0ffffff)
+    }
+}
