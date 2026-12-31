@@ -1,4 +1,4 @@
-// The trash of Linux's desktops; Windows has its own in windows/files.
+// The trash of Linux's desktops.
 module files
 
 import "errors"

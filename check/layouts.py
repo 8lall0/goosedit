@@ -2,7 +2,7 @@
 """layouts.py HEADERS: compares the struct layouts in gpu/gpu.hk with Vulkan's
 headers (the include directory of github.com/KhronosGroup/Vulkan-Headers)."""
 import re, subprocess, sys, tempfile, os
-src = ''.join(open(os.path.join(os.path.dirname(__file__), '..', f)).read() for f in ('gpu/gpu.hk', 'gpu/system.hk', 'windows/gpu/system.hk'))
+src = ''.join(open(os.path.join(os.path.dirname(__file__), '..', f)).read() for f in ('gpu/gpu.hk', 'gpu/gpu_linux.hk', 'gpu/gpu_windows.hk'))
 inc = sys.argv[1]
 used = dict((n, l) for n, l in re.findall(r'\.rec\("(Vk\w+)", "(\w+)"', src))
 text = ''.join(open(f'{inc}/vulkan/{f}').read() for f in ('vulkan_core.h', 'vulkan_xcb.h', 'vulkan_win32.h'))

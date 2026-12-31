@@ -1,4 +1,4 @@
-// The surface of an X11 window; Windows has its own in windows/gpu.
+// The surface of an X11 window.
 module gpu
 
 func vkCreateXcbSurfaceKHR(instance i64, info i64, alloc i64, out mut i64) i32

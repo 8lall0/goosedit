@@ -1,4 +1,4 @@
-// The window on X11; Windows has its own in windows/window.
+// The window on X11.
 module window
 
 import "os"

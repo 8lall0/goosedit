@@ -1,5 +1,5 @@
 // Package window is a window with its events and keys, the same on each system:
-// what differs is in system.hk.
+// what differs is in the file of each.
 module window
 
 // Event is what happened to the window.

@@ -1,4 +1,4 @@
-// The window on Windows, in place of window/system.hk there.
+// The window on Windows.
 module window
 
 import "bytes"

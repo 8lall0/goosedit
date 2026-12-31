@@ -1,4 +1,4 @@
-// The recycle bin of Windows, in place of files/system.hk there.
+// The recycle bin of Windows.
 module files
 
 import "errors"
