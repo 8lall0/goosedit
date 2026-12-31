@@ -228,6 +228,7 @@ struct View {
     lineH   f64
     cell    f64 // a character's width
     face    ui.Face
+    code    Code
     map     bool // the small picture of the text at the right
     wrap    bool // long lines go on under themselves
 }
@@ -544,34 +545,34 @@ func (v mut View) colored(line []u8, skip i64, i i64, x f64, y f64, w f64, u mut
     let mut paint []ui.Span
     for s in v.spans {
         if s.To > skip {
-            append(mut paint, ui.Span{ From: max(s.From - skip, 0), To: s.To - skip, Color: colorOf(s.Kind, u.Look) })
+            append(mut paint, ui.Span{ From: max(s.From - skip, 0), To: s.To - skip, Color: colorOf(s.Kind, u.Look.Ink, v.code) })
         }
     }
     u.Colored(line[skip:], x, y, w, u.Look.Ink, paint)
 }
 
-func colorOf(k syntax.Kind, l ui.Look) u32 {
+func colorOf(k syntax.Kind, ink u32, c Code) u32 {
     match k {
         syntax.Kind.Comment {
-            return l.Comment
+            return c.comment
         }
         syntax.Kind.Text {
-            return l.Text
+            return c.text
         }
         syntax.Kind.Number {
-            return l.Number
+            return c.number
         }
         syntax.Kind.Keyword {
-            return l.Keyword
+            return c.keyword
         }
         syntax.Kind.Type {
-            return l.Type
+            return c.kind
         }
         syntax.Kind.Call {
-            return l.Call
+            return c.call
         }
         else {
-            return l.Ink
+            return ink
         }
     }
 }
@@ -735,7 +736,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
     }
     if v.prompt == Find || v.prompt == Replace || v.prompt == With {
         for m in v.pages[v.at].ed.Places(v.seek, first, last) {
-            v.over(m[0], m[1], false, shown, left, shift, u.Look.Match, mut u)
+            v.over(m[0], m[1], false, shown, left, shift, v.code.match_, mut u)
         }
     }
     if len(sels) == 1 {
@@ -862,7 +863,7 @@ func (v mut View) small(r ui.Rect, u mut ui.Ui) {
             }
             let mut ink = u.Look.Ink
             if span < len(v.spans) && v.spans[span].From <= from {
-                ink = colorOf(v.spans[span].Kind, u.Look)
+                ink = colorOf(v.spans[span].Kind, u.Look.Ink, v.code)
             }
             u.Box(r.X + f64(from), r.Y + f64(i) * SmallLine, f64(to - from), 1.0, ink & 0xffffff | 0x80000000)
             from = to
@@ -1240,7 +1241,7 @@ func (v mut View) sidebar(u mut ui.Ui) {
             u.Text([]u8(sign), x, row.Y, row.W, u.Look.Faint)
         }
         let side = math.Floor(v.lineH * 0.66)
-        u.Icon(filepath.Ext(e.Name), e.Dir, x + v.cell * 1.6, row.Y + math.Floor((row.H - side) / 2.0), side)
+        icon(mut u, filepath.Ext(e.Name), e.Dir, x + v.cell * 1.6, row.Y + math.Floor((row.H - side) / 2.0), side)
         let _ = u.Say([]u8(e.Name), x + v.cell * 2.4 + side, row.Y, row.W - v.cell * 1.5, u.Look.Ink)
     }
     u.EndList(l)
@@ -1264,10 +1265,10 @@ func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
         let mut x = row.X + ui.Pad
         let mut ink = u.Look.Ink
         if len(place) > 0 {
-            u.Text(place, x, row.Y, row.X + row.W, u.Look.Type)
+            u.Text(place, x, row.Y, row.X + row.W, v.code.kind)
             x += f64(edit.Width(place) + 2) * v.cell
         } else if v.panel.rows[i].file != "" {
-            ink = u.Look.Type
+            ink = v.code.kind
         }
         u.Text(v.panel.rows[i].text, x, row.Y, row.X + row.W, ink)
     }
@@ -1308,7 +1309,7 @@ func (v mut View) chooser(u mut ui.Ui) {
             if path == "." {
                 let _ = u.Say([]u8("Open this folder"), row.X + ui.Pad, row.Y + 2.0, row.X + w, u.Look.Caret)
             } else if strings.HasSuffix(path, "/") {
-                let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Type)
+                let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, v.code.kind)
             } else {
                 let _ = u.Say([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, u.Look.Ink)
             }

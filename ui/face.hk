@@ -1,7 +1,6 @@
 module ui
 
 import "edit"
-import "goose"
 import "gpu"
 
 import "math"
@@ -159,67 +158,4 @@ func (u mut Ui) Float(r Rect) {
     }
     u.Round(r.Inset(-1.0), 9, u.Look.Edge)
     u.Round(r, 8, u.Look.Now)
-}
-
-let Page u32 = 0xff9a8d84
-
-// Icon is the picture of a file in a square of side pixels: of a folder, or by
-// the end of its name.
-func (u mut Ui) Icon(kind string, folder bool, x f64, y f64, side f64) {
-    if folder {
-        let h = math.Floor(side * 0.72)
-        let top = y + math.Floor((side - h) / 2.0)
-        u.Round(Rect{ X: x, Y: top - 1.0, W: side * 0.5, H: h }, 2, 0xff5fa8d8)
-        u.Round(Rect{ X: x, Y: top + 1.0, W: side, H: h }, 2, 0xff78c0ea)
-        return
-    }
-    if kind == ".hk" {
-        // the goose, each row's pixels of a color together
-        let step = side / f64(goose.Side)
-        for py in 0..goose.Side {
-            let mut from = 0
-            for px in 1..goose.Side + 1 {
-                if px < goose.Side && goose.Pixel(px, py) == goose.Pixel(from, py) {
-                    continue
-                }
-                let c = goose.Pixel(from, py)
-                let ax = math.Floor(x + f64(from) * step + 0.5)
-                let ay = math.Floor(y + f64(py) * step + 0.5)
-                if c != 0 {
-                    u.Box(ax, ay, math.Floor(x + f64(px) * step + 0.5) - ax, math.Floor(y + f64(py + 1) * step + 0.5) - ay, c & 0xff00ff00 | (c & 0xff) << 16 | c >> 16 & 0xff)
-                }
-                from = px
-            }
-        }
-        return
-    }
-    let mut color = Page
-    match kind {
-        ".md", ".txt" {
-            color = 0xffd8a070
-        }
-        ".mod", ".toml", ".json", ".yml", ".yaml", ".ini", ".cfg" {
-            color = 0xff58b8d8
-        }
-        ".c", ".h", ".cpp", ".go", ".rs", ".js", ".ts", ".kt", ".java" {
-            color = 0xffd09060
-        }
-        ".py", ".sh" {
-            color = 0xff70b868
-        }
-        ".html", ".css", ".xml", ".svg" {
-            color = 0xff5078e0
-        }
-        ".png", ".jpg", ".jpeg", ".gif", ".ico" {
-            color = 0xffc078b0
-        }
-        else {
-        }
-    }
-    let w = math.Floor(side * 0.75)
-    let left = x + math.Floor((side - w) / 2.0)
-    u.Round(Rect{ X: left, Y: y, W: w, H: side }, 2, color)
-    for i in 0..3 {
-        u.Box(left + 3.0, y + math.Floor(side * (0.3 + 0.2 * f64(i))), w - 6.0 - f64(i % 2) * 2.0, 1.0, 0xb0ffffff)
-    }
 }

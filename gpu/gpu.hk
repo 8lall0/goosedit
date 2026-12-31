@@ -69,7 +69,7 @@ func bits(x f64) i64 {
 func Open(conn i64, window i64, w i64, h i64, debug bool) (Gpu, error) {
     let mut g = Gpu{ debug: debug, mem: newMem(), frame: newMem() }
     let mut m = newMem()
-    let app = m.rec("VkApplicationInfo", "ippipii", 0, 0, m.str("goosedit"), 1, 0, 0, 1 << 22 | 3 << 12)
+    let app = m.rec("VkApplicationInfo", "ippipii", 0, 0, 0, 1, 0, 0, 1 << 22 | 3 << 12)
     let exts = m.rec("", "pp", m.str("VK_KHR_surface"), m.str("VK_KHR_xcb_surface"))
     let layers = m.rec("", "p", m.str("VK_LAYER_KHRONOS_validation"))
     let mut checks = 0

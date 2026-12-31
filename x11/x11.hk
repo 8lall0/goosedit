@@ -143,7 +143,7 @@ func bytes4(v u32) []u8 {
 }
 
 // Open opens a window of w x h pixels; quiet, it does not take the keyboard.
-func Open(title string, w i64, h i64, quiet bool) (Window, error) {
+func Open(app string, title string, w i64, h i64, quiet bool) (Window, error) {
     let conn = xcb_connect(0, 0)
     if xcb_connection_has_error(conn) != 0 {
         return Window{}, error("x11: no display")
@@ -158,14 +158,15 @@ func Open(title string, w i64, h i64, quiet bool) (Window, error) {
     // keys, buttons, the mouse while a button is down, exposure, size
     let events = [1]u32{0x1 | 0x4 | 0x8 | 0x40 | 0x8000 | 0x20000}
     let _ = xcb_create_window(conn, 0, win.id, u32(u32at(screen, 0)), 0, 0, u16(w), u16(h), 0, 1, u32(u32at(screen, 32)), 0x800, events)
+    let class = app + "\0" + app + "\0"
     win.delete_ = win.atom("WM_DELETE_WINDOW")
     let _ = xcb_change_property(conn, 0, win.id, win.atom("WM_PROTOCOLS"), 4, 32, 1, bytes4(win.delete_))
-    let _ = xcb_change_property(conn, 0, win.id, 67, 31, 8, 18, []u8("goosedit\0Goosedit\0")) // WM_CLASS
+    let _ = xcb_change_property(conn, 0, win.id, 67, 31, 8, u32(len(class)), []u8(class)) // WM_CLASS
     win.clipboard = win.atom("CLIPBOARD")
     win.utf8 = win.atom("UTF8_STRING")
     win.targets = win.atom("TARGETS")
     win.Title(title)
-    win.given = win.atom("GOOSEDIT_PASTE")
+    win.given = win.atom("HONK_PASTE")
     if xkb_x11_setup_xkb_extension(conn, 1, 0, 0, 0, 0, 0, 0) == 0 {
         return Window{}, error("x11: no XKB, the keyboard's extension")
     }

@@ -30,23 +30,16 @@ import "x11"
 
 // Look is the colors, 0xAABBGGRR.
 struct Look {
-    Back    u32
-    Side    u32 // lists and boxes
-    Now     u32 // the line of the caret, titles
-    Ink     u32
-    Faint   u32
-    Edge    u32 // around what floats, between parts
-    Mark    u32 // selected
-    Caret   u32
-    Bar     u32
-    Match   u32 // behind what Find finds
-    Wrong   u32
-    Comment u32
-    Text    u32
-    Number  u32
-    Keyword u32
-    Type    u32
-    Call    u32
+    Back  u32
+    Side  u32 // lists and boxes
+    Now   u32 // the line of the caret, titles
+    Ink   u32
+    Faint u32
+    Edge  u32 // around what floats, between parts
+    Mark  u32 // selected
+    Caret u32
+    Bar   u32
+    Wrong u32
 }
 
 let Dark = Look{
@@ -59,14 +52,7 @@ let Dark = Look{
     Mark: 0xff5a4028,
     Caret: 0xff66b8f0,
     Bar: 0x60a09088,
-    Match: 0x5046a8d8,
     Wrong: 0xff6a6af0,
-    Comment: 0xff7e7468,
-    Text: 0xff8fcf9f,
-    Number: 0xff7fb4f0,
-    Keyword: 0xffe0a07a,
-    Type: 0xffd0c36c,
-    Call: 0xff8fd4ec,
 }
 
 let Light = Look{
@@ -79,14 +65,7 @@ let Light = Look{
     Mark: 0xfff0d4b4,
     Caret: 0xff1c62c4,
     Bar: 0x60706058,
-    Match: 0x6040b0f0,
     Wrong: 0xff2c2cc8,
-    Comment: 0xff80776e,
-    Text: 0xff2f7a2a,
-    Number: 0xff1450b0,
-    Keyword: 0xffb0451f,
-    Type: 0xff7d6a00,
-    Call: 0xff1f5f8a,
 }
 
 let Pad = 12.0
@@ -200,9 +179,8 @@ struct loaded {
 }
 
 func fontFile(name string) ([]u8, error) {
-    let named = os.Getenv("GOOSEDIT_FONT")
-    if named != "" {
-        return os.ReadFile(named)
+    if strings.Contains(name, "/") {
+        return os.ReadFile(name)
     }
     // shortcut: asks fontconfig's program, until there is a font of our own
     let out, ?err = exec.Command("fc-match", "-f", "%{file}", name).Output()
@@ -220,10 +198,11 @@ func loadFont(name string, to chan loaded) {
     send(to, loaded{ font: f, err: perr })
 }
 
-// Open opens a window of w x h pixels, its text in the font called name, "" for
-// the system's one for programs, and size pixels high. For tests (check) it does not take the
-// keyboard, and Vulkan's use is checked.
-func Open(title string, w i64, h i64, name string, size f64, check bool) (Ui, error) {
+// Open opens a window of w x h pixels for the program called app. Its text is in
+// the font called name, or of the file name when it has a /, "" for the system's
+// one for programs, and size pixels high. For tests (check) it does not take
+// the keyboard, and Vulkan's use is checked.
+func Open(app string, title string, w i64, h i64, name string, size f64, check bool) (Ui, error) {
     // the font is looked for while the GPU starts: each takes a while
     let fonts = make(chan loaded, 1)
     let mut wanted = name
@@ -233,7 +212,7 @@ func Open(title string, w i64, h i64, name string, size f64, check bool) (Ui, er
     thread.Spawn(loadFont(wanted, fonts))
     let labels = make(chan loaded, 1)
     thread.Spawn(loadFont("sans:fontformat=TrueType", labels))
-    let win, ?werr = x11.Open(title, w, h, check)
+    let win, ?werr = x11.Open(app, title, w, h, check)
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, w, h, check)
     let mut got, _ = recv(fonts)
