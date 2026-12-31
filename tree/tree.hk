@@ -77,3 +77,44 @@ func (t mut Tree) Toggle(i i64) error {
     t.Entries[i].Open = true
     return error.No
 }
+
+// Refresh reads the open folders again.
+func (t mut Tree) Refresh() error {
+    if len(t.Entries) == 0 {
+        return error.No
+    }
+    let mut open map[string]bool
+    for e in t.Entries {
+        if e.Open {
+            open.set(clone(e.Path), true)
+        }
+    }
+    let mut fresh, ?err = Open(clone(t.Entries[0].Path))
+    for let mut i = 1; i < len(fresh.Entries); i++ {
+        if fresh.Entries[i].Dir && open.has(fresh.Entries[i].Path) {
+            let _ = fresh.Toggle(i) // one that cannot be read stays closed
+        }
+    }
+    t.Entries = fresh.Entries
+    return error.No
+}
+
+// Show opens the folders path is in.
+func (t mut Tree) Show(path string) {
+    for let mut i = 0; i < len(t.Entries); i++ {
+        if t.Entries[i].Dir && !t.Entries[i].Open && strings.HasPrefix(path, t.Entries[i].Path + "/") {
+            let _ = t.Toggle(i)
+        }
+    }
+}
+
+// Folders are the paths of the open folders.
+func (t Tree) Folders() []string {
+    let mut out []string
+    for e in t.Entries {
+        if e.Open {
+            append(mut out, clone(e.Path))
+        }
+    }
+    return out
+}

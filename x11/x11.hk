@@ -55,6 +55,7 @@ enum Event {
     Scroll(i64, i64, i64) // wheel steps, down is positive, at x, y
     Slide(i64)            // wheel steps sideways, right is positive
     Press(i64, i64, i64)  // the left button went down at x, y, with the modifiers held
+    Menu(i64, i64)        // the right button, at x, y
     Drag(i64, i64)
     Release
     Paste([]u8) // the clipboard's text, after AskPaste
@@ -210,6 +211,9 @@ func (w mut Window) read(e i64) Event {
             match b[1] {
                 1 {
                     return Event.Press(i16at(b, 24), i16at(b, 26), state & 0xff)
+                }
+                3 {
+                    return Event.Menu(i16at(b, 24), i16at(b, 26))
                 }
                 4, 5 {
                     let d = i64(b[1]) * 2 - 9

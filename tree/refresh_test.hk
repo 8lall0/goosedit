@@ -1,0 +1,27 @@
+module tree
+
+import "os"
+import "path/filepath"
+import "testing"
+
+func TestRefresh(t mut testing.T) {
+    let dir = t.TempDir()
+    let deep = filepath.Join(dir, "a/b")
+    let _ = os.MkdirAll(deep)
+    let mut tr, err = Open(dir)
+    if err != error.No {
+        t.Fatalf("%v", err)
+    }
+    let file = filepath.Join(deep, "new")
+    let _ = os.WriteFile(file, []u8("x"))
+    tr.Show(file)
+    let _ = os.WriteFile(filepath.Join(dir, "z"), []u8("x"))
+    let rerr = tr.Refresh()
+    let mut got = ""
+    for e in tr.Entries[1:] {
+        got += e.Name + " "
+    }
+    if rerr != error.No || got != "a b new z " || len(tr.Folders()) != 3 {
+        t.Errorf("%v %v", rerr, got)
+    }
+}

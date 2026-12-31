@@ -1,0 +1,50 @@
+module files
+
+import "os"
+import "path/filepath"
+import "strings"
+import "testing"
+
+func TestFiles(t mut testing.T) {
+    let dir = t.TempDir()
+    let a, err = New(dir, "sub/a b.txt")
+    if err != error.No || a != filepath.Join(dir, "sub/a b.txt") {
+        t.Fatalf("%v %v", a, err)
+    }
+    let _ = os.WriteFile(a, []u8("kept"))
+    let _p, twice = New(dir, "sub/a b.txt")
+    let _q, none = New(dir, "")
+    let _r, over = NewDir(dir, "sub")
+    let c, _ = New(dir, "c")
+    let _s, onto = Rename(c, "sub/a b.txt")
+    if twice == error.No || none == error.No || over == error.No || onto == error.No {
+        t.Errorf("wrote over: %v %v %v %v", twice, none, over, onto)
+    }
+    let b, rerr = Rename(a, "b é.txt")
+    let text, _ = os.ReadFile(b)
+    if rerr != error.No || len(text) != 4 {
+        t.Errorf("%v", rerr)
+    }
+    let trash = filepath.Join(dir, "data/Trash")
+    for _ in 0..2 {
+        let _ = os.WriteFile(b, []u8("kept"))
+        let terr = trashIn(trash, b)
+        if terr != error.No {
+            t.Fatalf("%v", terr)
+        }
+    }
+    let one, _ = os.ReadFile(filepath.Join(trash, "files/b é.txt"))
+    let two, _ = os.ReadFile(filepath.Join(trash, "files/b é.txt.2"))
+    let info, _ = os.ReadFile(filepath.Join(trash, "info/b é.txt.trashinfo"))
+    let s, _ = string(info)
+    if len(one) != 4 || len(two) != 4 || !strings.Contains(s, "/sub/b%20%C3%A9.txt\nDeletionDate=2") {
+        t.Errorf("%v %v %v", one, two, s)
+    }
+    if trashIn(trash, filepath.Join(dir, "nothing")) == error.No {
+        t.Errorf("nothing moved")
+    }
+    let left, _ = os.ReadDir(filepath.Join(trash, "info"))
+    if len(left) != 2 {
+        t.Errorf("an info file is left")
+    }
+}

@@ -1,0 +1,17 @@
+module watch
+
+import "os"
+import "path/filepath"
+import "testing"
+
+func TestWatch(t mut testing.T) {
+    let dir = t.TempDir()
+    let mut w = Start(func() {})
+    w.Watch([]string{dir})
+    let _a, _ = recv(w.Changed) // the first look
+    let _ = os.WriteFile(filepath.Join(dir, "new"), []u8("x"))
+    let _b, ok = recv(w.Changed)
+    if !ok || At(dir) == 0 || At(filepath.Join(dir, "none")) != 0 {
+        t.Errorf("not told")
+    }
+}

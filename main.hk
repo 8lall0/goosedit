@@ -4,6 +4,7 @@ module main
 import "edit"
 import "encoding/json"
 import "errors"
+import "files"
 import "fmt"
 import "math"
 import "os"
@@ -21,6 +22,7 @@ import "thread"
 import "time"
 import "tree"
 import "ui"
+import "watch"
 import "x11"
 
 // save writes the text to a new file beside name and puts it in its place, so
@@ -82,20 +84,13 @@ struct App {
     pressed  time.Time     // when the button last went down, and where
     px       i64
     py       i64
+    watcher  watch.Watcher
+    target   string          // the file or folder the bar's answer is for
     finds    chan Found      // the answers to searches in the folder
     finding  i64             // the number of the last one asked for
     been     []Spot          // where definitions were asked for
     honk     []problems.Honk // the running honk lsp, if it runs
     asked    bool            // it was started, or could not be
-}
-
-// changedAt is when a file was last changed, 0 when it is not there.
-func changedAt(file string) i64 {
-    let info, err = os.Stat(file)
-    if err != error.No {
-        return 0
-    }
-    return info.ModTime().UnixNano()
 }
 
 // name shows the text's file, and whether it has changes, in the window's
@@ -127,7 +122,7 @@ func (a mut App) open(name string) {
             return
         }
     }
-    let disk = changedAt(file)
+    let disk = watch.At(file)
     let doc, err = read(file)
     if err != error.No {
         a.view.note = fmt.Sprintf("Not opened: %v", err)
@@ -157,7 +152,7 @@ func (a mut App) save() {
         a.bar("Save as: ", "")
         return
     }
-    let disk = changedAt(file)
+    let disk = watch.At(file)
     if disk != a.view.pages[at].disk {
         a.view.pages[at].disk = disk
         a.view.note = "NOT SAVED: the file was changed by another program. Ctrl+S again writes over it"
@@ -169,7 +164,7 @@ func (a mut App) save() {
         return
     }
     a.view.pages[at].ed.Saved()
-    a.view.pages[at].disk = changedAt(file)
+    a.view.pages[at].disk = watch.At(file)
     if len(a.honk) > 0 && a.view.pages[at].told >= 0 {
         a.honk[0].Tell(file, problems.Change.Saved)
     }
@@ -207,7 +202,7 @@ func (a mut App) saveAs(name string) {
         a.view.note = fmt.Sprintf("NOT SAVED: %v", err)
         return
     }
-    if changedAt(file) != 0 {
+    if watch.At(file) != 0 {
         a.view.note = "NOT SAVED: there is a file with this name already"
         return
     }
@@ -275,7 +270,7 @@ func (a mut App) hear(r problems.Report) {
             }
         }
         problems.Report.Place(file, line, col) {
-            if changedAt(file) == 0 {
+            if watch.At(file) == 0 {
                 a.view.note = "It is in Honk's own library, not in a file here"
                 return
             }
@@ -581,7 +576,7 @@ func (a mut App) again(session string) {
         }
     }
     for f in s.Files {
-        if changedAt(f.File) != 0 {
+        if watch.At(f.File) != 0 {
             a.open(f.File)
             a.goAt(f.At)
         }
@@ -939,6 +934,8 @@ func (a mut App) answered(back bool) {
     } else if prompt == FindAll {
         a.query = answer
         a.everywhere(answer)
+    } else if prompt == NewFile || prompt == NewDir || prompt == Rename {
+        a.made(prompt, answer)
     } else if prompt == Replace {
         if answer != "" {
             a.what = answer
@@ -1033,9 +1030,147 @@ func (a mut App) entry(i i64) {
     }
 }
 
+// choice does what was chosen in the sidebar's menu.
+func (a mut App) choice(i i64) {
+    let path = clone(a.view.menu.path)
+    if i < 2 {
+        a.target = path
+        if !a.view.menu.dir {
+            a.target = filepath.Dir(path)
+        }
+        if i == 0 {
+            a.bar(NewFile, "")
+        } else {
+            a.bar(NewDir, "")
+        }
+    } else if i == 2 {
+        a.target = path
+        a.bar(Rename, filepath.Base(path))
+    } else {
+        let err = files.Trash(path)
+        if err != error.No {
+            a.view.note = fmt.Sprintf("NOT deleted: %v", err)
+            return
+        }
+        a.view.note = filepath.Base(path) + " is in the trash"
+        for let mut i = len(a.view.pages) - 1; i >= 0; i-- {
+            if within(a.view.pages[i].file, path) && !a.view.pages[i].ed.Changed() {
+                a.closeTab(i)
+            }
+        }
+        a.listed()
+    }
+}
+
+// within reports whether file is path, or in it.
+func within(file string, path string) bool {
+    return file == path || strings.HasPrefix(file, path + "/")
+}
+
+// made makes or renames what the bar asked a name for.
+func (a mut App) made(prompt string, name string) {
+    let target = clone(a.target)
+    let mut path = ""
+    let mut err = error.No
+    if prompt == NewFile {
+        path, err = files.New(target, name)
+    } else if prompt == NewDir {
+        path, err = files.NewDir(target, name)
+    } else {
+        path, err = files.Rename(target, name)
+    }
+    if err != error.No {
+        a.view.note = fmt.Sprintf("NOT done: %v", err)
+        return
+    }
+    if prompt == Rename {
+        for i in 0..len(a.view.pages) {
+            let file = clone(a.view.pages[i].file)
+            if within(file, target) {
+                a.forget(i)
+                a.letGo(i) // to be kept again, for its new name
+                a.view.pages[i].file = path + file[len(target):]
+                a.view.pages[i].honk = isHonk(a.view.pages[i].file)
+            }
+        }
+    }
+    a.listed()
+    a.view.tree.Show(path)
+    if prompt == NewFile {
+        a.open(path)
+    }
+}
+
+// listed reads the sidebar's folders again.
+func (a mut App) listed() {
+    let err = a.view.tree.Refresh()
+    if err != error.No {
+        a.view.note = fmt.Sprintf("The folder cannot be read: %v", err)
+    }
+}
+
+// noticed takes over what other programs changed: the sidebar's files, and the
+// texts without changes of our own.
+func (a mut App) noticed() {
+    let mut paths = a.view.tree.Folders()
+    for p in a.view.pages {
+        if p.file != "" {
+            append(mut paths, clone(p.file))
+        }
+    }
+    a.watcher.Watch(paths)
+    select {
+        let _, _ = recv(a.watcher.Changed) {
+        }
+        else {
+            return
+        }
+    }
+    a.listed()
+    for i in 0..len(a.view.pages) {
+        let file = clone(a.view.pages[i].file)
+        if file == "" {
+            continue
+        }
+        let disk = watch.At(file)
+        if disk == a.view.pages[i].disk {
+            continue
+        }
+        if disk == 0 {
+            a.view.note = filepath.Base(file) + " was deleted or moved by another program"
+            continue
+        }
+        if a.view.pages[i].ed.Changed() {
+            a.view.note = filepath.Base(file) + " was changed by another program, and here too"
+            continue
+        }
+        let doc, err = read(file)
+        if err != error.No {
+            a.view.note = fmt.Sprintf("Not read again: %v", err)
+            continue
+        }
+        if doc.Len() > 1 << 22 {
+            // a big one without the undo, which would keep each old text
+            a.forget(i)
+            a.view.pages[i] = Page{ ed: edit.New(doc), file: file, honk: isHonk(file), told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
+        } else {
+            a.view.pages[i].ed.Rewrite(doc.Get(0, doc.Len()))
+            a.view.pages[i].ed.Saved()
+        }
+        a.view.pages[i].disk = disk
+    }
+}
+
 // press is a press of the left button.
 func (a mut App) press(x i64, y i64, mods i64) {
     let hit = a.u.At(f64(x), f64(y))
+    if a.view.menu.open {
+        a.view.menu.open = false
+        if hit.Id == "menu" && hit.Row >= 0 {
+            a.choice(hit.Row)
+        }
+        return
+    }
     if a.view.prompt == GoTo && hit.Id != "found" && hit.Id != "field" {
         if hit.Row == -2 {
             a.view.prompt = "" // outside of it
@@ -1130,6 +1265,10 @@ func (a mut App) take(e x11.Event) {
                 return // Shift, Ctrl... alone
             }
             a.view.note = ""
+            if a.view.menu.open {
+                a.view.menu.open = false
+                return
+            }
             let was = a.warned
             a.key(sym, mods, typed)
             a.warned = a.warned && !was
@@ -1138,6 +1277,15 @@ func (a mut App) take(e x11.Event) {
             a.view.note = ""
             a.press(x, y, mods)
             truncate(mut a.view.items, 0)
+        }
+        x11.Event.Menu(x, y) {
+            a.view.note = ""
+            a.view.menu.open = false
+            let hit = a.u.At(f64(x), f64(y))
+            if hit.Id == "tree" && a.view.prompt == "" {
+                let e = clone(a.view.tree.Entries[max(hit.Row, 0)]) // under the list: the folder itself
+                a.view.menu = Menu{ open: true, x: f64(x), y: f64(y), path: e.Path, dir: e.Dir, top: hit.Row <= 0 }
+            }
         }
         x11.Event.Drag(x, y) {
             if a.dragging {
@@ -1181,7 +1329,7 @@ func main() error {
     let u, ?uerr = ui.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = u.Win.Handles()
     let view = View{ pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
-    let mut a = App{ finds: make(chan Found, 16), view: view, u: u, title: title }
+    let mut a = App{ watcher: watch.Start(func() { x11.Wake(conn, u32(id)) }), finds: make(chan Found, 16), view: view, u: u, title: title }
     for name in args[1:] {
         let info, serr = os.Stat(name)
         if serr == error.No && info.IsDir() {
@@ -1238,6 +1386,7 @@ func main() error {
             a.tell()
         }
         a.found()
+        a.noticed()
         let at = a.view.at
         if trip > 0 {
             a.view.pages[at].goal += a.view.lineH * 7.0

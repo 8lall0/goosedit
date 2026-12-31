@@ -27,6 +27,9 @@ let Wrong u32 = 0xff6a6af0
 
 let Find = "Find: "
 let FindAll = "Find in the folder: "
+let NewFile = "New file: "
+let NewDir = "New folder: "
+let Rename = "Rename to: "
 let ToLine = "Go to line: "
 let Replace = "Replace all: "
 let With = "With: "
@@ -69,6 +72,18 @@ struct Panel {
     at    f64    // how far the list is scrolled
 }
 
+// Menu is what the right button offers for a line of the sidebar.
+struct Menu {
+    open bool
+    x    f64
+    y    f64
+    path string // of the line
+    dir  bool   // it is a folder
+    top  bool   // it is the folder the window shows: stays as it is
+}
+
+let Items = [4]string{"New file", "New folder", "Rename", "Move to the trash"}
+
 // View is what the window shows of a text.
 struct View {
     pages   []Page // the open texts, never none
@@ -82,6 +97,7 @@ struct View {
     prompt  string   // what the bar asks: "Find: ", "Save as: "; "" when it is not open
     field   ui.Field // the answer
     panel   Panel
+    menu    Menu
     lost    bool            // what is looked for is nowhere
     files   []tree.File     // what Ctrl+P chooses from
     found   []string        // those that answer the query
@@ -357,6 +373,9 @@ func (v mut View) build(u mut ui.Ui) bool {
             u.Text([]u8(note), ui.Pad, v.h - v.lineH - 5.0, w, ink)
         }
     }
+    if v.menu.open {
+        v.choices(mut u)
+    }
     return whole
 }
 
@@ -526,6 +545,25 @@ func (v View) tabStart() f64 {
         end += v.tabWidth(p)
     }
     return v.x0() - max(end - v.w, 0.0)
+}
+
+// choices draws the menu: "menu".
+func (v View) choices(u mut ui.Ui) {
+    let mut n = len(Items)
+    if v.menu.top {
+        n = 2
+    }
+    let tall = v.lineH + 4.0
+    let w = 22.0 * v.cell
+    let r = ui.Rect{ X: max(min(v.menu.x, v.w - w), 0.0), Y: max(min(v.menu.y, v.h - tall * f64(n)), 0.0), W: w, H: tall * f64(n) }
+    u.Panel("menu", r)
+    let mut at = 0.0
+    let l = u.List("menu", r, n, tall, mut at)
+    for i in 0..n {
+        let row = u.Row(l, i, false)
+        u.Text([]u8(Items[i]), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
+    }
+    u.EndList(l)
 }
 
 // tabs draws the tabs: "tab" is one, "close" its closing sign.

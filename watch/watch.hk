@@ -1,0 +1,68 @@
+// Package watch tells when files or folders were changed by any program.
+module watch
+
+import "os"
+import "slices"
+import "thread"
+import "time"
+
+struct Watcher {
+    paths   chan []string
+    Changed chan bool
+    last    []string
+}
+
+// At is when a file was last changed, 0 when it is not there.
+func At(file string) i64 {
+    let info, err = os.Stat(file)
+    if err != error.No {
+        return 0
+    }
+    return info.ModTime().UnixNano()
+}
+
+// Start starts a watcher: after wake there may be something in Changed.
+func Start(wake own func()) Watcher {
+    let w = Watcher{ paths: make(chan []string, 16), Changed: make(chan bool, 1) }
+    thread.Spawn(look(w.paths, w.Changed, wake))
+    return w
+}
+
+// Watch says what to look at from now on, instead of what was before.
+func (w mut Watcher) Watch(paths []string) {
+    if !slices.Equal(paths, w.last) {
+        w.last = clone(paths)
+        send(w.paths, clone(paths))
+    }
+}
+
+// shortcut: asks about each path once a second, not the kernel (inotify); enough for the files a person has open
+func look(from chan []string, changed chan bool, wake own func()) {
+    let mut paths []string
+    let mut was []i64
+    for {
+        select {
+            let p, _ = recv(from) {
+                paths = p
+                truncate(mut was, 0) // what changed before we looked counts too
+            }
+            else {
+            }
+        }
+        let mut now []i64
+        for p in paths {
+            append(mut now, At(p))
+        }
+        if !slices.Equal(now, was) {
+            was = now
+            select {
+                send(changed, true) {
+                }
+                else {
+                }
+            }
+            wake()
+        }
+        time.Sleep(time.Second)
+    }
+}

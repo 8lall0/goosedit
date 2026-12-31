@@ -4,7 +4,7 @@
 # is the compiler. Needs an X display.
 cd "$(dirname "$0")/.." || exit 1
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/goosedit-try.XXXX"); P=$W/p; mkdir -p "$P/sub"
-export XDG_STATE_HOME=$W/state GOOSEDIT_CHECK=1
+export XDG_STATE_HOME=$W/state XDG_DATA_HOME=$W/data GOOSEDIT_CHECK=1
 fail=0; Q=
 is() { # what, file, text
   if [ "$(cat "$2")" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $(head -c 300 "$2")"; fail=1; fi
@@ -38,6 +38,18 @@ keys ctrl+shift+f type:bee Return wait:0.5 F4 wait:0.2 type:hive ctrl+s wait:0.3
 is "found in the folder" "$P/sub/b.txt" $'Bhive\nc'
 keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,540 up wait:0.2 type:H ctrl+s wait:0.3
 is "a click on what was found" "$P/sub/b.txt" $'BH\nc'
+# the sidebar now: the folder, sub, b.txt, a.txt; the menu's rows are 28 high
+keys menu:60,40 wait:0.1 click:80,54 up type:new.txt Return wait:0.3 type:n ctrl+s wait:0.3
+is "a new file" "$P/sub/new.txt" n
+keys menu:60,90 wait:0.1 click:80,160 up type:old.txt Return wait:0.3 type:o ctrl+s wait:0.3
+is "renamed, and its tab with it" "$P/sub/old.txt" no
+[ -e "$P/sub/new.txt" ] && { echo "FAIL the old name is left"; fail=1; }
+printf 'other' > "$P/sub/old.txt"; sleep 1.3; keys ctrl+End type:s ctrl+s wait:0.3
+is "changed by another program" "$P/sub/old.txt" others
+keys menu:60,90 wait:0.1 click:80,188 up wait:0.3
+is "in the trash" "$W/data/Trash/files/old.txt" others
+mkdir "$P/aa"; sleep 1.3; keys menu:60,40 wait:0.1 click:80,82 up type:in Return wait:0.3
+[ -d "$P/aa/in" ] && echo "ok   a folder of another program, and a new one in it" || { echo "FAIL a new folder"; fail=1; }
 ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
