@@ -23,10 +23,12 @@ struct Problem {
     Message string
 }
 
-// Report is all that is wrong with a file now. File is "" when honk ended.
-struct Report {
-    File     string
-    Problems []Problem
+// Report is what honk says.
+enum Report {
+    Wrong(string, []Problem) // all that is wrong with a file now
+    Place(string, i64, i64)  // the answer to Where: a file, a line, a column
+    Nowhere                  // no answer to it
+    Ended                    // honk ended
 }
 
 // Change is what happened to a file.
@@ -35,7 +37,10 @@ enum Change {
     Edited([]u8)
     Saved
     Closed
+    Where(i64, i64) // where what is at a line and column is defined?
 }
+
+let whereId = 2 // the number of a Where request
 
 struct note {
     file   string
@@ -70,9 +75,16 @@ struct params {
     Diagnostics []diagnostic `json:"diagnostics"`
 }
 
+struct location {
+    Uri   string `json:"uri"`
+    Range span   `json:"range"`
+}
+
 struct message {
-    Method string `json:"method"`
-    Params params `json:"params"`
+    Id     i64      `json:"id"`
+    Result location `json:"result"`
+    Method string   `json:"method"`
+    Params params   `json:"params"`
 }
 
 // Start runs the compiler honk as a language server; wake is called when a
@@ -158,6 +170,10 @@ func say(n note) string {
         Change.Saved {
             return call("textDocument/didSave", at + "}}")
         }
+        Change.Where(line, col) {
+            let body = fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"method":"textDocument/definition","params":%v},"position":{"line":%v,"character":%v}}}`, whereId, at, line, col)
+            return fmt.Sprintf("Content-Length: %v\r\n\r\n%v", len(body), body)
+        }
         Change.Closed {
             return call("textDocument/didClose", at + "}}")
         }
@@ -187,14 +203,22 @@ func listen(c own exec.Cmd, out own os.File, reports chan Report, wake own func(
             break
         }
         let mut m = message{}
-        if json.Unmarshal(b, mut m) != error.No || m.Method != "textDocument/publishDiagnostics" {
+        if json.Unmarshal(b, mut m) != error.No {
             continue
         }
-        send(reports, report(m.Params))
+        if m.Method == "textDocument/publishDiagnostics" {
+            send(reports, report(m.Params))
+        } else if m.Method == "" && m.Id == whereId && m.Result.Uri != "" {
+            send(reports, Report.Place(pathOf(m.Result.Uri), m.Result.Range.Start.Line, m.Result.Range.Start.Character))
+        } else if m.Method == "" && m.Id == whereId {
+            send(reports, Report.Nowhere)
+        } else {
+            continue
+        }
         wake()
     }
     let _ = cmd.Wait()
-    send(reports, Report{})
+    send(reports, Report.Ended)
     wake()
 }
 
@@ -203,7 +227,7 @@ func report(p params) Report {
     for d in p.Diagnostics {
         append(mut ps, Problem{ Line: d.Range.Start.Line, Col: d.Range.Start.Character, EndLine: d.Range.End.Line, EndCol: d.Range.End.Character, Error: d.Severity <= 1, Message: d.Message })
     }
-    return Report{ File: pathOf(p.Uri), Problems: ps }
+    return Report.Wrong(pathOf(p.Uri), ps)
 }
 
 // read reads a message: headers, an empty line, then its bytes.

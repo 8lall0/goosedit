@@ -22,12 +22,36 @@ func TestHonk(t mut testing.T) {
     h.Tell(file, Change.Opened([]u8("module main\n\nfunc main() {\n}\n")))
     h.Tell(file, Change.Edited([]u8("module main\n\nfunc main() {\n    let x = nope\n}\n")))
     let mut r, _ = recv(h.Reports)
-    if r.File != file || len(r.Problems) == 0 || r.Problems[0].Line != 3 || r.Problems[0].Col != 8 || !r.Problems[0].Error {
+    match r {
+        Report.Wrong(f, ps) {
+            if f != file || len(ps) == 0 || ps[0].Line != 3 || ps[0].Col != 8 || !ps[0].Error {
+                t.Errorf("%v %v", f, ps)
+            }
+        }
+        else {
+            t.Errorf("%v", r)
+        }
+    }
+    h.Tell(file, Change.Edited([]u8("module main\n\nfunc main() {\n    f()\n}\n\nfunc f() {\n}\n")))
+    r, _ = recv(h.Reports)
+    if !(r is Report.Wrong(_, _)) {
         t.Errorf("%v", r)
     }
-    h.Tell(file, Change.Edited([]u8("module main\n\nfunc main() {\n}\n")))
+    h.Tell(file, Change.Where(3, 4))
     r, _ = recv(h.Reports)
-    if r.File != file || len(r.Problems) != 0 {
+    match r {
+        Report.Place(f, line, col) {
+            if f != file || line != 6 || col != 0 {
+                t.Errorf("%v %v %v", f, line, col)
+            }
+        }
+        else {
+            t.Errorf("%v", r)
+        }
+    }
+    h.Tell(file, Change.Where(1, 0))
+    r, _ = recv(h.Reports)
+    if !(r is Report.Nowhere) {
         t.Errorf("%v", r)
     }
 }

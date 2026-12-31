@@ -482,17 +482,31 @@ func (v mut View) underline(left f64, first i64, last i64, shift f64) {
 
 // column is the column in line b of what is at its UTF-16 unit units.
 func column(b []u8, units i64) i64 {
+    return edit.Width(b[:byteAt(b, units)])
+}
+
+// byteAt is the byte in line b of what is at its UTF-16 unit units.
+func byteAt(b []u8, units i64) i64 {
     let mut left = units
     let mut i = 0
     for i < len(b) && left > 0 {
         let _, n = utf8.DecodeRune(b[i:])
         i += n
-        left--
-        if n == 4 {
-            left--
-        }
+        left -= 1 + n / 4
     }
-    return edit.Width(b[:i])
+    return i
+}
+
+// unitsIn is how many UTF-16 units b has.
+func unitsIn(b []u8) i64 {
+    let mut units = 0
+    let mut i = 0
+    for i < len(b) {
+        let _, n = utf8.DecodeRune(b[i:])
+        i += n
+        units += 1 + n / 4
+    }
+    return units
 }
 
 // wordEnd is the end of the word at the UTF-16 unit units of line b, at least

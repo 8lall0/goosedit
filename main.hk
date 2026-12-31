@@ -69,6 +69,12 @@ func loadFont(to chan Loaded) {
     send(to, Loaded{ font: f, err: perr })
 }
 
+// Spot is a place in a file.
+struct Spot {
+    file string
+    at   i64
+}
+
 // App is the editor and its window.
 struct App {
     view     View
@@ -79,6 +85,7 @@ struct App {
     quit     bool
     resized  bool
     dragging bool
+    been     []Spot          // where definitions were asked for
     honk     []problems.Honk // the running honk lsp, if it runs
     asked    bool            // it was started, or could not be
 }
@@ -230,21 +237,81 @@ func (a mut App) tell() {
     for len(a.honk) > 0 {
         select {
             let r, _ = recv(a.honk[0].Reports) {
-                if r.File == "" {
-                    a.view.note = "honk lsp ended: errors are no longer shown"
-                    truncate(mut a.honk, 0)
-                }
-                for i in 0..len(a.view.pages) {
-                    if r.File == "" || a.view.pages[i].file == r.File {
-                        a.view.pages[i].marks = clone(r.Problems)
-                    }
-                }
+                a.hear(r)
             }
             else {
                 return
             }
         }
     }
+}
+
+// hear takes a report.
+func (a mut App) hear(r problems.Report) {
+    match r {
+        problems.Report.Wrong(file, ps) {
+            for i in 0..len(a.view.pages) {
+                if a.view.pages[i].file == file {
+                    a.view.pages[i].marks = clone(ps)
+                }
+            }
+        }
+        problems.Report.Place(file, line, col) {
+            if changedAt(file) == 0 {
+                a.view.note = "It is in Honk's own library, not in a file here"
+                return
+            }
+            append(mut a.been, a.spot())
+            a.open(file)
+            if a.view.pages[a.view.at].file == file {
+                let start = a.view.pages[a.view.at].ed.Doc.Start(line)
+                let at = start + byteAt(a.view.pages[a.view.at].ed.Doc.Line(line, 65536), col)
+                a.view.pages[a.view.at].ed.Select(at, at)
+                a.view.show()
+            }
+        }
+        problems.Report.Nowhere {
+            a.view.note = "No definition for what is here"
+        }
+        problems.Report.Ended {
+            a.view.note = "honk lsp ended: errors are no longer shown"
+            truncate(mut a.honk, 0)
+            for i in 0..len(a.view.pages) {
+                truncate(mut a.view.pages[i].marks, 0)
+            }
+        }
+    }
+}
+
+func (a App) spot() Spot {
+    let sels = clone(a.view.pages[a.view.at].ed.Sels)
+    return Spot{ file: a.view.pages[a.view.at].file, at: sels[len(sels) - 1].Head }
+}
+
+// where goes to the definition of what is at the caret, when honk answers.
+func (a mut App) where() {
+    a.tell()
+    let s = a.spot()
+    if len(a.honk) == 0 || a.view.pages[a.view.at].told < 0 {
+        a.view.note = "Definitions are found in Honk files, with honk in PATH"
+        return
+    }
+    let line = a.view.pages[a.view.at].ed.Doc.LineOf(s.at)
+    let before = a.view.pages[a.view.at].ed.Doc.Get(a.view.pages[a.view.at].ed.Doc.Start(line), s.at)
+    a.honk[0].Tell(s.file, problems.Change.Where(line, unitsIn(before)))
+}
+
+// back returns to where the last definition was asked for.
+func (a mut App) back() {
+    let n = len(a.been)
+    if n == 0 {
+        return
+    }
+    let s = take(mut a.been[n - 1])
+    truncate(mut a.been, n - 1)
+    a.open(s.file)
+    let at = min(s.at, a.view.pages[a.view.at].ed.Doc.Len())
+    a.view.pages[a.view.at].ed.Select(at, at)
 }
 
 // forget tells honk that page i is not edited any more.
@@ -360,6 +427,15 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         a.view.pages[a.view.at].warned = false
     }
     if ctrl && a.command(sym, extend) {
+        return
+    }
+    if sym == x11.F12 {
+        a.where()
+        return
+    }
+    if sym == x11.Left && mods & x11.Alt != 0 {
+        a.back()
+        a.view.show()
         return
     }
     match sym {
