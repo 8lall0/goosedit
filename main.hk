@@ -11,309 +11,13 @@ import "math"
 import "os"
 import "os/exec"
 import "path/filepath"
+import "slices"
 import "strings"
-import "syntax"
 import "text"
 import "time"
+import "tree"
 import "unicode/utf8"
 import "x11"
-
-// colors are 0xAABBGGRR
-let Back u32 = 0xff221b17
-let Ink u32 = 0xffd4c8c0
-let Faint u32 = 0xff6e5f56
-let Comment u32 = 0xff7e7468
-let Text u32 = 0xff8fcf9f
-let Number u32 = 0xff7fb4f0
-let Keyword u32 = 0xffe0a07a
-let Type u32 = 0xffd0c36c
-let Call u32 = 0xff8fd4ec
-let Mark u32 = 0xff5a4028
-let Now u32 = 0xff2a221d
-let Caret u32 = 0xff66b8f0
-let Bar u32 = 0x60a09088
-
-let FontSize = 15.0
-let Pad = 12.0
-
-// Slot is where a glyph is in the sheet, and how it is placed.
-struct Slot {
-    u    f32
-    v    f32
-    w    f32
-    h    f32
-    left f32
-    top  f32
-}
-
-// Glyphs draws glyphs when they are first needed and keeps them.
-struct Glyphs {
-    font  font.Font
-    slots map[rune]Slot
-    x     i64 // the next free place in the sheet
-    y     i64
-    row   i64 // the height of the row being filled
-}
-
-func (g mut Glyphs) slot(r rune, out mut gpu.Gpu) Slot {
-    let s, found = g.slots.get(r)
-    if found {
-        return s
-    }
-    let d = g.font.Draw(g.font.Index(r), FontSize)
-    if g.x + d.W > gpu.SheetSize {
-        g.x = 0
-        g.y += g.row + 1
-        g.row = 0
-    }
-    let mut made Slot
-    // shortcut: once the sheet is full new glyphs stay blank, when a text uses thousands of signs
-    if d.W > 0 && g.y + d.H <= gpu.SheetSize {
-        out.Paint(g.x, g.y, d.W, d.H, d.Pix)
-        made = Slot{ u: f32(g.x), v: f32(g.y), w: f32(d.W), h: f32(d.H), left: f32(d.Left), top: f32(d.Top) }
-        g.x += d.W + 1
-        g.row = max(g.row, d.H)
-    }
-    g.slots.set(r, made)
-    return made
-}
-
-// View is what the window shows of a text.
-struct View {
-    ed     edit.Editor
-    glyphs Glyphs
-    quads  []gpu.Quad
-    asking bool   // the bar for finding is open
-    query  string // what is looked for
-    lost   bool   // it is nowhere
-    honk   bool   // the text is Honk: color it
-    states []u8   // the syntax state before each line, as far as looked at
-    spans  []syntax.Span
-    top    f64 // the pixel of the text at the window's top
-    goal   f64 // where top is moving to
-    lineH  f64
-    base   f64 // from a line's top to its baseline
-    cell   f64 // a character's width
-}
-
-// left is where the text starts, after the line numbers.
-func (v View) left() f64 {
-    return Pad * 3.0 + f64(len(str(v.ed.Doc.Lines()))) * v.cell
-}
-
-// place is the text's place at a pixel of the window.
-func (v View) place(x i64, y i64) i64 {
-    let line = i64(math.Floor((f64(y) - Pad + v.top) / v.lineH))
-    let col = i64(max(math.Floor((f64(x) - v.left()) / v.cell + 0.5), 0.0))
-    return v.ed.At(line, col)
-}
-
-// show scrolls until the last caret is in the window.
-func (v mut View) show(h f64) {
-    let y = f64(v.ed.Doc.LineOf(v.ed.Sels[len(v.ed.Sels) - 1].Head)) * v.lineH
-    let room = min(v.lineH * 2.0, h / 4.0)
-    v.goal = min(v.goal, max(y - room, 0.0))
-    v.goal = max(v.goal, y + Pad * 2.0 + v.lineH + room - h)
-}
-
-func (v View) end(h f64) f64 {
-    return max(f64(v.ed.Doc.Lines()) * v.lineH + 2.0 * Pad - h, 0.0)
-}
-
-// move brings top closer to goal after dt seconds, and reports whether it
-// has arrived.
-func (v mut View) move(dt f64) bool {
-    let left = v.goal - v.top
-    if math.Abs(left) < 0.5 {
-        v.top = v.goal
-        return true
-    }
-    v.top += left * (1.0 - math.Exp(-dt * 22.0))
-    return false
-}
-
-// look finds the syntax state of the lines up to last. It stops after some
-// lines, for a picture not to wait: false when there is more to do.
-func (v mut View) look(last i64) bool {
-    let at = v.ed.Touched()
-    if at <= v.ed.Doc.Len() {
-        truncate(mut v.states, min(len(v.states), v.ed.Doc.LineOf(at) + 1))
-    }
-    if len(v.states) == 0 {
-        append(mut v.states, syntax.Code)
-    }
-    let first = len(v.states) - 1
-    let end = min(last, first + 5000)
-    if first >= end {
-        return true
-    }
-    let starts = v.ed.Doc.Starts(first, end)
-    for i in 0..end - first {
-        let line = bytes.TrimRight(v.ed.Doc.Get(starts[i], starts[i + 1]), "\r\n")
-        truncate(mut v.spans, 0)
-        append(mut v.states, syntax.Line(line, v.states[first + i], mut v.spans))
-    }
-    return end == last
-}
-
-// colored draws a line of Honk.
-func (v mut View) colored(line []u8, i i64, x f64, y f64, w f64, out mut gpu.Gpu) {
-    let mut state = syntax.Code
-    if i < len(v.states) {
-        state = v.states[i]
-    }
-    truncate(mut v.spans, 0)
-    let _ = syntax.Line(line, state, mut v.spans)
-    v.text(line, x, y, w, Ink, mut out)
-}
-
-func colorOf(k syntax.Kind) u32 {
-    match k {
-        syntax.Kind.Comment {
-            return Comment
-        }
-        syntax.Kind.Text {
-            return Text
-        }
-        syntax.Kind.Number {
-            return Number
-        }
-        syntax.Kind.Keyword {
-            return Keyword
-        }
-        syntax.Kind.Type {
-            return Type
-        }
-        syntax.Kind.Call {
-            return Call
-        }
-        else {
-            return Ink
-        }
-    }
-}
-
-// text draws b at x, y up to the pixel w, the pieces in v.spans in their
-// colors and the rest in color.
-func (v mut View) text(b []u8, x f64, y f64, w f64, color u32, out mut gpu.Gpu) {
-    let mut span = 0
-    let baseline = f32(math.Floor(y + v.base + 0.5))
-    let mut col = 0
-    let mut i = 0
-    for i < len(b) {
-        let mut r = rune(b[i])
-        let mut n = 1
-        if b[i] >= 128 {
-            r, n = utf8.DecodeRune(b[i:])
-        }
-        i += n
-        if r == '\t' {
-            col = (col / 4 + 1) * 4
-            continue
-        }
-        let at = x + f64(col) * v.cell
-        if at > w {
-            return
-        }
-        col++
-        if r == ' ' {
-            continue
-        }
-        for span < len(v.spans) && v.spans[span].To < i {
-            span++
-        }
-        let mut ink = color
-        if span < len(v.spans) && v.spans[span].From < i {
-            ink = colorOf(v.spans[span].Kind)
-        }
-        let s = v.glyphs.slot(r, mut out)
-        if s.w > 0.0 {
-            append(mut v.quads, gpu.Quad{ X: f32(math.Floor(at + 0.5)) + s.left, Y: baseline - s.top, W: s.w, H: s.h, U: s.u, V: s.v, Color: ink })
-        }
-    }
-}
-
-func (v mut View) box(x f64, y f64, w f64, h f64, color u32) {
-    append(mut v.quads, gpu.Quad{ X: f32(x), Y: f32(y), W: f32(w), H: f32(h), U: -1.0, Color: color })
-}
-
-// build lists what to draw in the window. It is false when the colors are
-// not all found yet.
-func (v mut View) build(out mut gpu.Gpu) bool {
-    let w = f64(out.W)
-    let h = f64(out.H)
-    truncate(mut v.quads, 0)
-    let lines = v.ed.Doc.Lines()
-    let digits = len(str(lines))
-    let left = v.left()
-    let first = max(i64((v.top - Pad) / v.lineH), 0)
-    let last = min(first + i64(h / v.lineH) + 2, lines)
-    let whole = !v.honk || v.look(last)
-    let starts = v.ed.Doc.Starts(first, last)
-    let from = starts[0]
-    let to = starts[last - first]
-    let sels = clone(v.ed.Sels)
-    // under the text: the carets' lines, then what is selected
-    for s in sels {
-        if s.Head < from || s.Head > to || s.Anchor != s.Head {
-            continue
-        }
-        let line = v.ed.Doc.LineOf(s.Head)
-        v.box(0.0, math.Floor(f64(line) * v.lineH + Pad - v.top), w, v.lineH, Now)
-    }
-    for s in sels {
-        if s.Anchor == s.Head || s.To() < from || s.From() > to {
-            continue
-        }
-        for line in max(v.ed.Doc.LineOf(s.From()), first)..min(v.ed.Doc.LineOf(s.To()) + 1, last) {
-            let start = v.ed.Doc.Start(line)
-            let end = v.ed.Doc.End(line)
-            let a = v.ed.Column(max(s.From(), start))
-            let mut b = v.ed.Column(max(min(s.To(), end), start))
-            if s.To() > end {
-                b++ // the line's end is selected too
-            }
-            v.box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + Pad - v.top), f64(b - a) * v.cell, v.lineH, Mark)
-        }
-    }
-    let most = i64(w / v.cell) * 4 + 16 // a character is at most 4 bytes
-    for i in first..last {
-        let y = f64(i) * v.lineH + Pad - v.top
-        let num = str(i + 1)
-        truncate(mut v.spans, 0)
-        v.text([]u8(num), Pad + f64(digits - len(num)) * v.cell, y, w, Faint, mut out)
-        let mut line = v.ed.Doc.Get(starts[i - first], min(starts[i - first + 1], starts[i - first] + most))
-        line = bytes.TrimRight(line, "\r\n")
-        if v.honk {
-            v.colored(line, i, left, y, w, mut out)
-        } else {
-            v.text(line, left, y, w, Ink, mut out)
-        }
-    }
-    for s in sels {
-        if s.Head >= from && s.Head <= to {
-            let x = left + f64(v.ed.Column(s.Head)) * v.cell
-            v.box(math.Floor(x), math.Floor(f64(v.ed.Doc.LineOf(s.Head)) * v.lineH + Pad - v.top), 2.0, v.lineH, Caret)
-        }
-    }
-    let end = v.end(h)
-    if end > 0.0 {
-        let size = max(h * h / (end + h), 32.0)
-        v.box(w - 9.0, (h - size) * v.top / end, 7.0, size, Bar)
-    }
-    if v.asking {
-        let y = h - v.lineH - 10.0
-        v.box(0.0, y, w, v.lineH + 10.0, Now)
-        truncate(mut v.spans, 0)
-        let mut ask = "Find: " + v.query
-        if v.lost {
-            ask += "   (not found)"
-        }
-        v.text([]u8(ask), Pad, y + 5.0, w, Ink, mut out)
-        v.box(Pad + f64(edit.Width([]u8("Find: " + v.query))) * v.cell, y + 5.0, 2.0, v.lineH, Caret)
-    }
-    return whole
-}
 
 // save writes the text to a new file beside name and puts it in its place, so
 // that name holds the old text or the new one, never a part.
@@ -348,24 +52,34 @@ func fontFile() ([]u8, error) {
 
 // App is the editor and its window.
 struct App {
-    view    View
-    win     x11.Window
-    out     gpu.Gpu
-    file    string
-    title   string
-    warned  bool // closing with changes was tried once
-    quit    bool
-    resized bool
+    view     View
+    win      x11.Window
+    out      gpu.Gpu
+    title    string
+    warned   bool // closing with changes was tried once
+    quit     bool
+    resized  bool
+    dragging bool
 }
 
-// name shows the file, and whether it has changes, in the window's title.
-func (a mut App) name(note string) {
-    let mut t = a.file + " - goosedit"
-    if a.view.ed.Changed() {
-        t = "* " + t
+// changedAt is when a file was last changed, 0 when it is not there.
+func changedAt(file string) i64 {
+    let info, err = os.Stat(file)
+    if err != error.No {
+        return 0
     }
-    if note != "" {
-        t = note + " - " + t
+    return info.ModTime().UnixNano()
+}
+
+// name shows the text's file, and whether it has changes, in the window's
+// title.
+func (a mut App) name() {
+    let mut t = a.view.pages[a.view.at].title() + " - goosedit"
+    if a.view.pages[a.view.at].file != "" {
+        t = a.view.pages[a.view.at].file + " - goosedit"
+    }
+    if a.view.pages[a.view.at].ed.Changed() {
+        t = "* " + t
     }
     if t != a.title {
         a.win.Title(t)
@@ -373,65 +87,221 @@ func (a mut App) name(note string) {
     }
 }
 
+// open shows a file in a tab, its own if it has one.
+func (a mut App) open(name string) {
+    let file, aerr = filepath.Abs(name)
+    if aerr != error.No {
+        a.view.note = fmt.Sprintf("%v", aerr)
+        return
+    }
+    for i in 0..len(a.view.pages) {
+        if a.view.pages[i].file == file {
+            a.view.at = i
+            return
+        }
+    }
+    let disk = changedAt(file)
+    let doc, err = read(file)
+    if err != error.No {
+        a.view.note = fmt.Sprintf("Not opened: %v", err)
+        return
+    }
+    let page = Page{ ed: edit.New(doc), file: file, disk: disk, honk: isHonk(file) }
+    // an untouched text without a file makes room
+    let at = a.view.at
+    if a.view.pages[at].file == "" && !a.view.pages[at].ed.Changed() && a.view.pages[at].ed.Doc.Len() == 0 {
+        a.view.pages[at] = page
+        return
+    }
+    slices.Insert(mut a.view.pages, at + 1, page)
+    a.view.at = at + 1
+}
+
+func isHonk(file string) bool {
+    return strings.HasSuffix(file, ".hk") || filepath.Base(file) == "honk.mod"
+}
+
+// save writes the text to its file, or asks for a name. A file someone else
+// changed is written only the second time.
+func (a mut App) save() {
+    let at = a.view.at
+    let file = clone(a.view.pages[at].file)
+    if file == "" {
+        a.bar("Save as: ", "")
+        return
+    }
+    let disk = changedAt(file)
+    if disk != a.view.pages[at].disk {
+        a.view.pages[at].disk = disk
+        a.view.note = "NOT SAVED: the file was changed by another program. Ctrl+S again writes over it"
+        return
+    }
+    let err = save(a.view.pages[at].ed, file)
+    if err != error.No {
+        a.view.note = fmt.Sprintf("NOT SAVED: %v", err)
+        return
+    }
+    a.view.pages[at].ed.Saved()
+    a.view.pages[at].disk = changedAt(file)
+}
+
+func (a mut App) saveAs(name string) {
+    if name == "" {
+        return
+    }
+    let file, err = filepath.Abs(name)
+    if err != error.No {
+        a.view.note = fmt.Sprintf("NOT SAVED: %v", err)
+        return
+    }
+    if changedAt(file) != 0 {
+        a.view.note = "NOT SAVED: there is a file with this name already"
+        return
+    }
+    a.view.pages[a.view.at].file = file
+    a.view.pages[a.view.at].disk = 0
+    a.view.pages[a.view.at].honk = isHonk(file)
+    a.save()
+}
+
+// bar opens the bar at the bottom, asking prompt.
+func (a mut App) bar(prompt string, start string) {
+    a.view.asking = true
+    a.view.lost = false
+    a.view.prompt = prompt
+    a.view.query = start
+}
+
+// closeTab closes the tab i; one with changes the second time only.
+func (a mut App) closeTab(i i64) {
+    if a.view.pages[i].ed.Changed() && !a.view.pages[i].warned {
+        a.view.pages[i].warned = true
+        a.view.at = i
+        a.view.note = "NOT SAVED: Ctrl+S saves, closing again throws the changes away"
+        return
+    }
+    if len(a.view.pages) == 1 {
+        a.view.pages[0] = blank()
+        return
+    }
+    slices.Delete(mut a.view.pages, i, i + 1)
+    if a.view.at > i || a.view.at == len(a.view.pages) {
+        a.view.at--
+    }
+}
+
+func blank() Page {
+    return Page{ ed: edit.New(text.New([]u8{})) }
+}
+
 func (a mut App) close() {
-    a.quit = !a.view.ed.Changed() || a.warned
+    let mut n = 0
+    for p in a.view.pages {
+        if p.ed.Changed() {
+            n++
+        }
+    }
+    a.quit = n == 0 || a.warned
     if !a.quit {
         a.warned = true
-        a.name("NOT SAVED: Ctrl+S saves, closing again throws the changes away")
+        a.view.note = fmt.Sprintf("%v NOT SAVED: closing again throws the changes away", n)
     }
+}
+
+// command does what Ctrl and a key ask of the whole program, and reports
+// whether it was one of those.
+func (a mut App) command(sym i64, shift bool) bool {
+    match sym {
+        's' {
+            a.save()
+        }
+        'S' {
+            a.bar("Save as: ", clone(a.view.pages[a.view.at].file))
+        }
+        'n' {
+            append(mut a.view.pages, blank())
+            a.view.at = len(a.view.pages) - 1
+        }
+        'w' {
+            a.closeTab(a.view.at)
+        }
+        'q' {
+            a.close()
+        }
+        'b' {
+            a.view.folder = !a.view.folder && len(a.view.tree.Entries) > 0
+        }
+        x11.TabKey, x11.BackTab, x11.PageDown, x11.PageUp {
+            let n = len(a.view.pages)
+            if sym == x11.BackTab || sym == x11.PageUp || shift {
+                a.view.at = (a.view.at + n - 1) % n
+            } else {
+                a.view.at = (a.view.at + 1) % n
+            }
+        }
+        else {
+            return false
+        }
+    }
+    return true
 }
 
 func (a mut App) key(sym i64, mods i64, typed string) {
     let extend = mods & x11.Shift != 0
     let ctrl = mods & x11.Control != 0
-    let page = max(i64(f64(a.out.H) / a.view.lineH) - 2, 1)
-    let mut note = ""
+    let page = max(i64(a.view.room() / a.view.lineH) - 2, 1)
     if a.view.asking && !ctrl {
         a.ask(sym, mods, typed)
         return
     }
+    if !ctrl || sym != 'w' {
+        a.view.pages[a.view.at].warned = false
+    }
+    if ctrl && a.command(sym, extend) {
+        return
+    }
     match sym {
         x11.Left {
-            a.view.ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
+            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
         }
         x11.Right {
-            a.view.ed.Move(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right), extend)
+            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right), extend)
         }
         x11.Up {
-            a.view.ed.Move(edit.Motion.Lines(-1), extend)
+            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(-1), extend)
         }
         x11.Down {
-            a.view.ed.Move(edit.Motion.Lines(1), extend)
+            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(1), extend)
         }
         x11.PageUp {
-            a.view.ed.Move(edit.Motion.Lines(-page), extend)
+            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(-page), extend)
         }
         x11.PageDown {
-            a.view.ed.Move(edit.Motion.Lines(page), extend)
+            a.view.pages[a.view.at].ed.Move(edit.Motion.Lines(page), extend)
         }
         x11.Home {
-            a.view.ed.Move(pick(ctrl, edit.Motion.TextStart, edit.Motion.LineStart), extend)
+            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.TextStart, edit.Motion.LineStart), extend)
         }
         x11.End {
-            a.view.ed.Move(pick(ctrl, edit.Motion.TextEnd, edit.Motion.LineEnd), extend)
+            a.view.pages[a.view.at].ed.Move(pick(ctrl, edit.Motion.TextEnd, edit.Motion.LineEnd), extend)
         }
         x11.BackSpace {
-            a.view.ed.Delete(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left))
+            a.view.pages[a.view.at].ed.Delete(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left))
         }
         x11.Delete {
-            a.view.ed.Delete(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right))
+            a.view.pages[a.view.at].ed.Delete(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right))
         }
         x11.Return, x11.Enter {
-            a.view.ed.Newline()
+            a.view.pages[a.view.at].ed.Newline()
         }
         x11.TabKey {
-            a.view.ed.Insert([]u8("    "))
+            a.view.pages[a.view.at].ed.Insert([]u8("    "))
         }
         x11.Escape {
-            a.view.ed.Single()
+            a.view.pages[a.view.at].ed.Single()
         }
         x11.F3 {
-            a.view.asking = true
+            a.bar("Find: ", clone(a.view.query))
             a.ask(sym, mods, typed)
             return
         }
@@ -439,52 +309,40 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             if ctrl {
                 match sym {
                     'z' {
-                        a.view.ed.Undo()
+                        a.view.pages[a.view.at].ed.Undo()
                     }
                     'Z', 'y' {
-                        a.view.ed.Redo()
+                        a.view.pages[a.view.at].ed.Redo()
                     }
                     'a' {
-                        a.view.ed.All()
+                        a.view.pages[a.view.at].ed.All()
                         return // the view stays where it is
                     }
                     'd' {
-                        a.view.ed.Next()
+                        a.view.pages[a.view.at].ed.Next()
                     }
                     'f' {
-                        let b = a.view.ed.Selected()
+                        let mut start = clone(a.view.query)
+                        let b = a.view.pages[a.view.at].ed.Selected()
                         let s, serr = string(b)
                         if len(b) > 0 && len(b) < 200 && serr == error.No && !strings.Contains(s, "\n") {
-                            a.view.query = s
+                            start = s
                         }
-                        a.view.asking = true
-                        a.view.lost = false
+                        a.bar("Find: ", start)
                         return
                     }
                     'c', 'x' {
-                        let b = a.view.ed.Selected()
+                        let b = a.view.pages[a.view.at].ed.Selected()
                         if len(b) == 0 {
                             return
                         }
                         a.win.Copy(b)
                         if sym == 'x' {
-                            a.view.ed.Delete(edit.Motion.Left)
+                            a.view.pages[a.view.at].ed.Delete(edit.Motion.Left)
                         }
                     }
                     'v' {
                         a.win.AskPaste()
-                        return
-                    }
-                    's' {
-                        let err = save(a.view.ed, a.file)
-                        if err == error.No {
-                            a.view.ed.Saved()
-                        } else {
-                            note = fmt.Sprintf("NOT SAVED: %v", err)
-                        }
-                    }
-                    'q', 'w' {
-                        a.close()
                         return
                     }
                     else {
@@ -492,15 +350,13 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     }
                 }
             } else if typed != "" {
-                a.view.ed.Insert([]u8(typed))
+                a.view.pages[a.view.at].ed.Insert([]u8(typed))
             } else {
                 return // a modifier alone
             }
         }
     }
-    a.warned = false
-    a.name(note)
-    a.view.show(f64(a.out.H))
+    a.view.show()
 }
 
 // find selects the next place of what is asked for from the place at on, or
@@ -509,25 +365,31 @@ func (a mut App) find(at i64, back bool) {
     let what = []u8(a.view.query)
     let mut to = -1
     if back {
-        to = a.view.ed.FindBack(what, at)
+        to = a.view.pages[a.view.at].ed.FindBack(what, at)
     } else {
-        to = a.view.ed.Find(what, at)
+        to = a.view.pages[a.view.at].ed.Find(what, at)
     }
     a.view.lost = to < 0 && len(what) > 0
     if to >= 0 {
-        a.view.ed.Select(to, to + len(what))
-        a.view.show(f64(a.out.H) - a.view.lineH - 10.0) // above the bar
+        a.view.pages[a.view.at].ed.Select(to, to + len(what))
+        a.view.show()
     }
 }
 
 // ask takes a key while the bar for finding is open.
 func (a mut App) ask(sym i64, mods i64, typed string) {
-    let s = a.view.ed.Sels[0]
+    let s = a.view.pages[a.view.at].ed.Sels[0]
+    let finding = a.view.prompt == "Find: "
     match sym {
         x11.Escape {
             a.view.asking = false
         }
         x11.Return, x11.Enter, x11.F3 {
+            if !finding {
+                a.view.asking = false
+                a.saveAs(clone(a.view.query))
+                return
+            }
             if mods & x11.Shift != 0 {
                 a.find(s.From(), true)
             } else {
@@ -537,12 +399,16 @@ func (a mut App) ask(sym i64, mods i64, typed string) {
         x11.BackSpace {
             let _, n = utf8.DecodeLastRuneInString(a.view.query)
             a.view.query = clone(a.view.query[:len(a.view.query) - n])
-            a.find(s.From(), false)
+            if finding {
+                a.find(s.From(), false)
+            }
         }
         else {
             if typed != "" {
                 a.view.query += typed
-                a.find(s.From(), false)
+                if finding {
+                    a.find(s.From(), false)
+                }
             }
         }
     }
@@ -555,6 +421,36 @@ func pick(first bool, a edit.Motion, b edit.Motion) edit.Motion {
     return b
 }
 
+// press is a press of the left button.
+func (a mut App) press(x i64, y i64, mods i64) {
+    if f64(x) < a.view.x0() {
+        let i = a.view.entryAt(y)
+        if i < 0 {
+            return
+        }
+        if !a.view.tree.Entries[i].Dir {
+            a.open(clone(a.view.tree.Entries[i].Path))
+            return
+        }
+        let err = a.view.tree.Toggle(i)
+        if err != error.No {
+            a.view.note = fmt.Sprintf("Not opened: %v", err)
+        }
+        return
+    }
+    if f64(y) < a.view.y0() {
+        let i, sign = a.view.tabAt(x)
+        if i >= 0 && sign {
+            a.closeTab(i)
+        } else if i >= 0 {
+            a.view.at = i
+        }
+        return
+    }
+    a.dragging = true
+    a.view.pages[a.view.at].ed.Click(a.view.place(x, y), mods & x11.Shift != 0, mods & x11.Control != 0)
+}
+
 // take does what an event asks.
 func (a mut App) take(e x11.Event) {
     match e {
@@ -564,21 +460,36 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Resize(w, h) {
             a.resized = a.resized || w != a.out.W || h != a.out.H
         }
-        x11.Event.Scroll(d) {
-            a.view.goal += f64(d) * a.view.lineH * 3.0
+        x11.Event.Scroll(d, x) {
+            if f64(x) < a.view.x0() {
+                let most = max(f64(len(a.view.tree.Entries)) * a.view.lineH + 12.0 - a.view.h, 0.0)
+                a.view.side = max(min(a.view.side + f64(d) * a.view.lineH * 3.0, most), 0.0)
+            } else {
+                a.view.pages[a.view.at].goal += f64(d) * a.view.lineH * 3.0
+            }
         }
         x11.Event.Key(sym, mods, typed) {
+            if sym >= 0xffe1 && sym <= 0xffee || sym == 0xfe03 {
+                return // Shift, Ctrl... alone
+            }
+            a.view.note = ""
+            let was = a.warned
             a.key(sym, mods, typed)
+            a.warned = a.warned && !was
         }
         x11.Event.Press(x, y, mods) {
-            a.view.ed.Click(a.view.place(x, y), mods & x11.Shift != 0, mods & x11.Control != 0)
+            a.view.note = ""
+            a.press(x, y, mods)
         }
         x11.Event.Drag(x, y) {
-            a.view.ed.Click(a.view.place(x, y), true, false)
-            a.view.show(f64(a.out.H))
+            if a.dragging {
+                a.view.pages[a.view.at].ed.Click(a.view.place(x, y), true, false)
+                a.view.show()
+            }
         }
         x11.Event.Release {
-            a.view.ed.Settle()
+            a.view.pages[a.view.at].ed.Settle()
+            a.dragging = false
         }
         x11.Event.Paste(b) {
             if a.view.asking {
@@ -589,16 +500,15 @@ func (a mut App) take(e x11.Event) {
                 }
                 return
             }
-            a.view.ed.Insert(b)
-            a.name("")
-            a.view.show(f64(a.out.H))
+            a.view.pages[a.view.at].ed.Insert(b)
+            a.view.show()
         }
         else {
         }
     }
 }
 
-func open(name string) (text.Doc, error) {
+func read(name string) (text.Doc, error) {
     let data, err = os.ReadFile(name)
     if errors.Is(err, os.ErrNotExist) {
         return text.New([]u8{}), error.No // a new file
@@ -609,15 +519,10 @@ func open(name string) (text.Doc, error) {
 func main() error {
     let start = time.Now()
     let args = os.Args()
-    if len(args) != 2 {
-        return error("usage: goosedit FILE")
-    }
     let stats = os.Getenv("GOOSEDIT_STATS") != ""
-    let doc, ?derr = open(args[1])
-    let opened = time.Since(start)
     let data, ?ferr = fontFile()
     let f, ?perr = font.Parse(data)
-    let title = args[1] + " - goosedit"
+    let title = "goosedit"
     let win, ?werr = x11.Open(title, 1100, 760)
     let conn, id = win.Handles()
     let out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
@@ -626,8 +531,23 @@ func main() error {
     let tall = asc - f64(f.Descent - f.LineGap) * scale
     let cell = f64(f.Advance(f.Index('0'))) * scale
     let lineH = math.Ceil(tall * 1.15)
-    let view = View{ ed: edit.New(doc), honk: strings.HasSuffix(args[1], ".hk") || strings.HasSuffix(args[1], "honk.mod"), lineH: lineH, base: (lineH - tall) / 2.0 + asc, cell: cell, glyphs: Glyphs{ font: f } }
-    let mut a = App{ view: view, win: win, out: out, file: args[1], title: title }
+    let view = View{ pages: []Page{blank()}, lineH: lineH, base: (lineH - tall) / 2.0 + asc, cell: cell, glyphs: Glyphs{ font: f } }
+    let mut a = App{ view: view, win: win, out: out, title: title }
+    a.view.w = 1100.0
+    a.view.h = 760.0
+    for name in args[1:] {
+        let info, serr = os.Stat(name)
+        if serr == error.No && info.IsDir() {
+            let dir, ?aerr = filepath.Abs(name)
+            let t, ?terr = tree.Open(dir)
+            a.view.tree = t
+            a.view.folder = true
+        } else {
+            a.open(name)
+        }
+    }
+    let opened = time.Since(start)
+    a.name()
     let mut dirty = true
     let mut last = time.Now()
     let mut frames = 0
@@ -653,15 +573,18 @@ func main() error {
             let ?rerr = a.out.Resize(a.out.W, a.out.H)
             a.resized = false
         }
-        let h = f64(a.out.H)
+        a.view.w = f64(a.out.W)
+        a.view.h = f64(a.out.H)
+        a.name()
+        let at = a.view.at
         if trip > 0 {
-            a.view.goal += a.view.lineH * 7.0
+            a.view.pages[at].goal += a.view.lineH * 7.0
             if trip == 150 {
-                a.view.goal = a.view.end(h) / 2.0
+                a.view.pages[at].goal = a.view.end() / 2.0
             }
             trip--
         }
-        a.view.goal = max(min(a.view.goal, a.view.end(h)), 0.0)
+        a.view.pages[at].goal = max(min(a.view.pages[at].goal, a.view.end()), 0.0)
         let now = time.Now()
         let still = a.view.move(min(now.Sub(last).Seconds(), 0.05))
         last = now
@@ -672,12 +595,12 @@ func main() error {
         work += took
         worst = max(worst, took)
         if frames == 1 && stats {
-            fmt.Println("file read in", opened, "first picture after", time.Since(start))
+            fmt.Println("files read after", opened, "first picture after", time.Since(start))
         }
         a.resized = !same
         dirty = !still || !whole || a.resized || trip > 0
         if stats && trip == 0 && !dirty {
-            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(a.view.quads), "pieces,", a.view.ed.Doc.Lines(), "lines")
+            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(a.view.quads), "pieces,", a.view.pages[a.view.at].ed.Doc.Lines(), "lines")
             return error.No
         }
     }

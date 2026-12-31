@@ -49,7 +49,7 @@ enum Event {
     Expose
     Resize(i64, i64)
     Key(i64, i64, string) // the key's sign (Left...), the modifiers held, what it types
-    Scroll(i64)           // wheel steps, down is positive
+    Scroll(i64, i64)      // wheel steps, down is positive, at x
     Press(i64, i64, i64)  // the left button went down at x, y, with the modifiers held
     Drag(i64, i64)
     Release
@@ -76,6 +76,7 @@ let PageUp = 0xff55
 let PageDown = 0xff56
 let End = 0xff57
 let F3 = 0xffc0
+let BackTab = 0xfe20 // Tab with Shift
 
 // Window is a window; its connection to the server closes with the program.
 struct Window {
@@ -200,10 +201,10 @@ func (w mut Window) read(e i64) Event {
                     return Event.Press(i16at(b, 24), i16at(b, 26), state & 0xff)
                 }
                 4 {
-                    return Event.Scroll(-1)
+                    return Event.Scroll(-1, i16at(b, 24))
                 }
                 5 {
-                    return Event.Scroll(1)
+                    return Event.Scroll(1, i16at(b, 24))
                 }
                 else {
                     return Event.Other

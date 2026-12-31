@@ -1,0 +1,37 @@
+module tree
+
+import "os"
+import "path/filepath"
+import "testing"
+
+func names(t Tree) string {
+    let mut s = ""
+    for e in t.Entries[1:] {
+        s += str(e.Depth) + e.Name + " "
+    }
+    return s
+}
+
+func TestToggle(t mut testing.T) {
+    let dir = t.TempDir()
+    for d in []string{"b/deep", "Zoo", ".git"} {
+        let _ = os.MkdirAll(filepath.Join(dir, d))
+    }
+    for f in []string{"a.hk", "B.txt", "b/x", "b/deep/y"} {
+        let _ = os.WriteFile(filepath.Join(dir, f), []u8("1"))
+    }
+    let mut tr, err = Open(dir)
+    if err != error.No || names(tr) != "1b 1Zoo 1a.hk 1B.txt " {
+        t.Fatalf("%v %v", names(tr), err)
+    }
+    let _ = tr.Toggle(1)
+    let _ = tr.Toggle(2)
+    if names(tr) != "1b 2deep 3y 2x 1Zoo 1a.hk 1B.txt " {
+        t.Errorf("open: %v", names(tr))
+    }
+    let _ = tr.Toggle(1)
+    let _ = tr.Toggle(3) // a file: nothing
+    if names(tr) != "1b 1Zoo 1a.hk 1B.txt " {
+        t.Errorf("closed: %v", names(tr))
+    }
+}

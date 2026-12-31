@@ -1,0 +1,79 @@
+// Package tree is a folder's files as the lines of a sidebar.
+module tree
+
+import "os"
+import "path/filepath"
+import "slices"
+import "strings"
+
+// Entry is a file or a folder.
+struct Entry {
+    Name  string
+    Path  string
+    Depth i64
+    Dir   bool
+    Open  bool // its files follow
+}
+
+// Tree is what the sidebar lists.
+struct Tree {
+    Entries []Entry
+}
+
+// list reads the folder dir: folders first, each by name.
+func list(dir string, depth i64) ([]Entry, error) {
+    let mut out []Entry
+    let found, ?err = os.ReadDir(dir)
+    for e in found {
+        let name = e.Name()
+        if name == ".git" {
+            continue
+        }
+        let path = filepath.Join(dir, name)
+        let mut folder = e.IsDir()
+        if e.Type() & os.ModeSymlink != 0 {
+            let info, serr = os.Stat(path)
+            folder = serr == error.No && info.IsDir()
+        }
+        append(mut out, Entry{ Name: name, Path: path, Depth: depth, Dir: folder })
+    }
+    slices.SortFunc(mut out, func(a Entry, b Entry) i64 {
+        if a.Dir != b.Dir {
+            if a.Dir {
+                return -1
+            }
+            return 1
+        }
+        return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+    })
+    return out, error.No
+}
+
+// Open lists the folder dir, opened, with its files.
+func Open(dir string) (Tree, error) {
+    let files, ?err = list(dir, 1)
+    let mut t = Tree{ Entries: []Entry{Entry{ Name: filepath.Base(dir), Path: dir, Dir: true, Open: true }} }
+    slices.Replace(mut t.Entries, 1, 1, files)
+    return t, error.No
+}
+
+// Toggle opens or closes the folder at line i. Its files are read each time.
+func (t mut Tree) Toggle(i i64) error {
+    if i < 0 || i >= len(t.Entries) || !t.Entries[i].Dir {
+        return error.No
+    }
+    let depth = t.Entries[i].Depth
+    if t.Entries[i].Open {
+        let mut end = i + 1
+        for end < len(t.Entries) && t.Entries[end].Depth > depth {
+            end++
+        }
+        slices.Delete(mut t.Entries, i + 1, end)
+        t.Entries[i].Open = false
+        return error.No
+    }
+    let files, ?err = list(t.Entries[i].Path, depth + 1)
+    slices.Replace(mut t.Entries, i + 1, i + 1, files)
+    t.Entries[i].Open = true
+    return error.No
+}
