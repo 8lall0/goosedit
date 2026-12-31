@@ -1,0 +1,162 @@
+module edit
+
+import "bytes"
+import "text"
+import "math/rand"
+import "testing"
+
+func open(s string) Editor {
+    return New(text.New([]u8(s)))
+}
+
+func (e Editor) all() string {
+    let s, _ = string(e.Doc.Get(0, e.Doc.Len()))
+    return s
+}
+
+func TestSeveralCarets(t mut testing.T) {
+    let mut e = open("let a = a + ab\n  a\n")
+    e.Click(4, false, false)
+    e.Next()
+    e.Next()
+    e.Next()
+    e.Insert([]u8("xy"))
+    e.Insert([]u8("!"))
+    if e.all() != "let xy! = xy! + xy!b\n  a\n" {
+        t.Errorf("typed: %q", e.all())
+    }
+    e.Delete(Motion.Left)
+    e.Undo()
+    if e.all() != "let a = a + ab\n  a\n" || len(e.Sels) != 3 {
+        t.Errorf("undone: %q, %v carets", e.all(), len(e.Sels))
+    }
+    e.Redo()
+    if e.all() != "let xy = xy + xyb\n  a\n" {
+        t.Errorf("done again: %q", e.all())
+    }
+}
+
+func TestMoving(t mut testing.T) {
+    let mut e = open("\tperché no\r\n\n\tx")
+    e.Move(Motion.LineStart, false)
+    let ink = e.Sels[0].Head
+    e.Move(Motion.WordRight, false)
+    let word = e.Sels[0].Head
+    e.Move(Motion.LineEnd, false)
+    let end = e.Sels[0].Head
+    e.Move(Motion.Right, false)
+    let next = e.Sels[0].Head
+    e.Move(Motion.Left, false)
+    e.Move(Motion.Lines(1), false)
+    let empty = e.Sels[0].Head
+    e.Move(Motion.Lines(-1), false)
+    if ink != 1 || word != 8 || end != 11 || next != 13 || empty != 13 || e.Sels[0].Head != 11 {
+        t.Errorf("%v %v %v %v %v %v", ink, word, end, next, empty, e.Sels[0].Head)
+    }
+    e.Move(Motion.TextEnd, false)
+    e.Newline()
+    if e.all() != "\tperché no\r\n\n\tx\n\t" {
+        t.Errorf("%q", e.all())
+    }
+}
+
+func motion(n i64) Motion {
+    match n {
+        0 {
+            return Motion.Left
+        }
+        1 {
+            return Motion.Right
+        }
+        2 {
+            return Motion.WordLeft
+        }
+        3 {
+            return Motion.WordRight
+        }
+        4 {
+            return Motion.Lines(1)
+        }
+        5 {
+            return Motion.Lines(-2)
+        }
+        6 {
+            return Motion.LineStart
+        }
+        else {
+            return Motion.LineEnd
+        }
+    }
+}
+
+// whatever is done, undoing all of it gives the first text and redoing it
+// the last; the carets stay in order and inside
+func TestUndoAll(t mut testing.T) {
+    for seed in 0..300 {
+        let mut r = rand.New(u64(seed), 1)
+        let first = "one two\n\tthré e\n\n  four, five\r\none"
+        let mut e = open(first)
+        for _ in 0..60 {
+            match r.IntN(9) {
+                0, 1 {
+                    e.Insert([]u8([]string{"a", "é", "one", "\n", ""}[r.IntN(5)]))
+                }
+                2 {
+                    e.Delete(motion(r.IntN(8)))
+                }
+                3 {
+                    e.Newline()
+                }
+                4 {
+                    e.Next()
+                }
+                5 {
+                    e.Click(e.At(r.IntN(6), r.IntN(9)), false, r.IntN(2) == 0)
+                    e.Settle()
+                }
+                6 {
+                    e.Undo()
+                }
+                7 {
+                    e.Redo()
+                }
+                else {
+                    e.Move(motion(r.IntN(8)), r.IntN(2) == 0)
+                }
+            }
+            let mut last = -1
+            for s in e.Sels {
+                if s.From() < last || s.From() < 0 || s.To() > e.Doc.Len() {
+                    t.Fatalf("seed %v: carets %v", seed, e.Sels)
+                }
+                last = s.To()
+            }
+        }
+        for len(e.undone) > 0 {
+            e.Redo()
+        }
+        let end = e.all()
+        for len(e.done) > 0 {
+            e.Undo()
+        }
+        if e.all() != first {
+            t.Fatalf("seed %v: undone to %q", seed, e.all())
+        }
+        for len(e.undone) > 0 {
+            e.Redo()
+        }
+        if e.all() != end {
+            t.Fatalf("seed %v: done again to %q, want %q", seed, e.all(), end)
+        }
+    }
+}
+
+func TestFind(t mut testing.T) {
+    let mut b = bytes.Repeat([]u8("."), 65535)
+    append(mut b, []u8("needle")...)
+    append(mut b, bytes.Repeat([]u8("."), 1000)...)
+    let e = New(text.New(b))
+    if e.Find([]u8("needle"), 0) != 65535 || e.Find([]u8("needle"), 66000) != 65535 || e.Find([]u8("nothing"), 5) != -1 {
+        t.Errorf("%v %v %v", e.Find([]u8("needle"), 0), e.Find([]u8("needle"), 66000), e.Find([]u8("nothing"), 5))
+    }
+}

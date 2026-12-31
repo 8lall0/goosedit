@@ -1,12 +1,16 @@
-// goosedit: a text editor. For now it opens a file and scrolls it.
+// goosedit: a text editor.
 module main
 
+import "bytes"
+import "edit"
+import "errors"
 import "fmt"
 import "font"
 import "gpu"
 import "math"
 import "os"
 import "os/exec"
+import "path/filepath"
 import "strings"
 import "text"
 import "time"
@@ -17,6 +21,9 @@ import "x11"
 let Back u32 = 0xff221b17
 let Ink u32 = 0xffd4c8c0
 let Faint u32 = 0xff6e5f56
+let Mark u32 = 0xff5a4028
+let Now u32 = 0xff2a221d
+let Caret u32 = 0xff66b8f0
 let Bar u32 = 0x60a09088
 
 let FontSize = 15.0
@@ -64,9 +71,9 @@ func (g mut Glyphs) slot(r rune, out mut gpu.Gpu) Slot {
     return made
 }
 
-// View is what the window shows of a document.
+// View is what the window shows of a text.
 struct View {
-    doc    text.Doc
+    ed     edit.Editor
     glyphs Glyphs
     quads  []gpu.Quad
     top    f64 // the pixel of the text at the window's top
@@ -76,8 +83,28 @@ struct View {
     cell   f64 // a character's width
 }
 
+// left is where the text starts, after the line numbers.
+func (v View) left() f64 {
+    return Pad * 3.0 + f64(len(str(v.ed.Doc.Lines()))) * v.cell
+}
+
+// place is the text's place at a pixel of the window.
+func (v View) place(x i64, y i64) i64 {
+    let line = i64(math.Floor((f64(y) - Pad + v.top) / v.lineH))
+    let col = i64(max(math.Floor((f64(x) - v.left()) / v.cell + 0.5), 0.0))
+    return v.ed.At(line, col)
+}
+
+// show scrolls until the last caret is in the window.
+func (v mut View) show(h f64) {
+    let y = f64(v.ed.Doc.LineOf(v.ed.Sels[len(v.ed.Sels) - 1].Head)) * v.lineH
+    let room = min(v.lineH * 2.0, h / 4.0)
+    v.goal = min(v.goal, max(y - room, 0.0))
+    v.goal = max(v.goal, y + Pad * 2.0 + v.lineH + room - h)
+}
+
 func (v View) end(h f64) f64 {
-    return max(f64(v.doc.Lines()) * v.lineH + 2.0 * Pad - h, 0.0)
+    return max(f64(v.ed.Doc.Lines()) * v.lineH + 2.0 * Pad - h, 0.0)
 }
 
 // move brings top closer to goal after dt seconds, and reports whether it
@@ -122,28 +149,87 @@ func (v mut View) text(b []u8, x f64, y f64, w f64, color u32, out mut gpu.Gpu) 
     }
 }
 
-// build lists what to draw for a window of w x h.
+func (v mut View) box(x f64, y f64, w f64, h f64, color u32) {
+    append(mut v.quads, gpu.Quad{ X: f32(x), Y: f32(y), W: f32(w), H: f32(h), U: -1.0, Color: color })
+}
+
+// build lists what to draw in the window.
 func (v mut View) build(out mut gpu.Gpu) {
     let w = f64(out.W)
     let h = f64(out.H)
     truncate(mut v.quads, 0)
-    let lines = v.doc.Lines()
+    let lines = v.ed.Doc.Lines()
     let digits = len(str(lines))
-    let left = Pad + f64(digits) * v.cell + 2.0 * Pad
+    let left = v.left()
     let first = max(i64((v.top - Pad) / v.lineH), 0)
+    let last = min(first + i64(h / v.lineH) + 2, lines)
+    let starts = v.ed.Doc.Starts(first, last)
+    let from = starts[0]
+    let to = starts[last - first]
+    let sels = clone(v.ed.Sels)
+    // under the text: the carets' lines, then what is selected
+    for s in sels {
+        if s.Head < from || s.Head > to || s.Anchor != s.Head {
+            continue
+        }
+        let line = v.ed.Doc.LineOf(s.Head)
+        v.box(0.0, math.Floor(f64(line) * v.lineH + Pad - v.top), w, v.lineH, Now)
+    }
+    for s in sels {
+        if s.Anchor == s.Head || s.To() < from || s.From() > to {
+            continue
+        }
+        for line in max(v.ed.Doc.LineOf(s.From()), first)..min(v.ed.Doc.LineOf(s.To()) + 1, last) {
+            let start = v.ed.Doc.Start(line)
+            let end = v.ed.Doc.End(line)
+            let a = v.ed.Column(max(s.From(), start))
+            let mut b = v.ed.Column(max(min(s.To(), end), start))
+            if s.To() > end {
+                b++ // the line's end is selected too
+            }
+            v.box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + Pad - v.top), f64(b - a) * v.cell, v.lineH, Mark)
+        }
+    }
     let most = i64(w / v.cell) * 4 + 16 // a character is at most 4 bytes
-    for i in first..min(first + i64(h / v.lineH) + 2, lines) {
+    for i in first..last {
         let y = f64(i) * v.lineH + Pad - v.top
         let num = str(i + 1)
         v.text([]u8(num), Pad + f64(digits - len(num)) * v.cell, y, w, Faint, mut out)
-        let line = v.doc.Line(i, most)
+        let mut line = v.ed.Doc.Get(starts[i - first], min(starts[i - first + 1], starts[i - first] + most))
+        line = bytes.TrimRight(line, "\r\n")
         v.text(line, left, y, w, Ink, mut out)
+    }
+    for s in sels {
+        if s.Head >= from && s.Head <= to {
+            let x = left + f64(v.ed.Column(s.Head)) * v.cell
+            v.box(math.Floor(x), math.Floor(f64(v.ed.Doc.LineOf(s.Head)) * v.lineH + Pad - v.top), 2.0, v.lineH, Caret)
+        }
     }
     let end = v.end(h)
     if end > 0.0 {
         let size = max(h * h / (end + h), 32.0)
-        append(mut v.quads, gpu.Quad{ X: f32(w - 9.0), Y: f32((h - size) * v.top / end), W: 7.0, H: f32(size), U: -1.0, Color: Bar })
+        v.box(w - 9.0, (h - size) * v.top / end, 7.0, size, Bar)
     }
+}
+
+// save writes the text to a new file beside name and puts it in its place, so
+// that name holds the old text or the new one, never a part.
+func save(ed edit.Editor, name string) error {
+    let mut real = name
+    let mut mode = os.FileMode(420) // 0644
+    let info, serr = os.Stat(name)
+    if serr == error.No {
+        mode = info.Mode()
+        let to, ?lerr = filepath.EvalSymlinks(name)
+        real = to
+    }
+    let fresh = real + ".goosedit-new"
+    let mut f, ?oerr = os.OpenFile(fresh, os.O_WRONLY | os.O_CREATE | os.O_TRUNC, mode)
+    let ?merr = f.Chmod(mode)
+    let _, ?werr = f.Write(ed.Doc.Get(0, ed.Doc.Len()))
+    let ?yerr = f.Sync()
+    let ?cerr = f.Close()
+    return os.Rename(fresh, real)
 }
 
 func fontFile() ([]u8, error) {
@@ -157,6 +243,194 @@ func fontFile() ([]u8, error) {
     return os.ReadFile(strings.TrimSpace(name))
 }
 
+// App is the editor and its window.
+struct App {
+    view    View
+    win     x11.Window
+    out     gpu.Gpu
+    file    string
+    title   string
+    warned  bool // closing with changes was tried once
+    quit    bool
+    resized bool
+}
+
+// name shows the file, and whether it has changes, in the window's title.
+func (a mut App) name(note string) {
+    let mut t = a.file + " - goosedit"
+    if a.view.ed.Changed() {
+        t = "* " + t
+    }
+    if note != "" {
+        t = note + " - " + t
+    }
+    if t != a.title {
+        a.win.Title(t)
+        a.title = t
+    }
+}
+
+func (a mut App) close() {
+    a.quit = !a.view.ed.Changed() || a.warned
+    if !a.quit {
+        a.warned = true
+        a.name("NOT SAVED: Ctrl+S saves, closing again throws the changes away")
+    }
+}
+
+func (a mut App) key(sym i64, mods i64, typed string) {
+    let extend = mods & x11.Shift != 0
+    let ctrl = mods & x11.Control != 0
+    let page = max(i64(f64(a.out.H) / a.view.lineH) - 2, 1)
+    let mut note = ""
+    match sym {
+        x11.Left {
+            a.view.ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
+        }
+        x11.Right {
+            a.view.ed.Move(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right), extend)
+        }
+        x11.Up {
+            a.view.ed.Move(edit.Motion.Lines(-1), extend)
+        }
+        x11.Down {
+            a.view.ed.Move(edit.Motion.Lines(1), extend)
+        }
+        x11.PageUp {
+            a.view.ed.Move(edit.Motion.Lines(-page), extend)
+        }
+        x11.PageDown {
+            a.view.ed.Move(edit.Motion.Lines(page), extend)
+        }
+        x11.Home {
+            a.view.ed.Move(pick(ctrl, edit.Motion.TextStart, edit.Motion.LineStart), extend)
+        }
+        x11.End {
+            a.view.ed.Move(pick(ctrl, edit.Motion.TextEnd, edit.Motion.LineEnd), extend)
+        }
+        x11.BackSpace {
+            a.view.ed.Delete(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left))
+        }
+        x11.Delete {
+            a.view.ed.Delete(pick(ctrl, edit.Motion.WordRight, edit.Motion.Right))
+        }
+        x11.Return, x11.Enter {
+            a.view.ed.Newline()
+        }
+        x11.TabKey {
+            a.view.ed.Insert([]u8("    "))
+        }
+        x11.Escape {
+            a.view.ed.Single()
+        }
+        else {
+            if ctrl {
+                match sym {
+                    'z' {
+                        a.view.ed.Undo()
+                    }
+                    'Z', 'y' {
+                        a.view.ed.Redo()
+                    }
+                    'a' {
+                        a.view.ed.All()
+                        return // the view stays where it is
+                    }
+                    'd' {
+                        a.view.ed.Next()
+                    }
+                    'c', 'x' {
+                        let b = a.view.ed.Selected()
+                        if len(b) == 0 {
+                            return
+                        }
+                        a.win.Copy(b)
+                        if sym == 'x' {
+                            a.view.ed.Delete(edit.Motion.Left)
+                        }
+                    }
+                    'v' {
+                        a.win.AskPaste()
+                        return
+                    }
+                    's' {
+                        let err = save(a.view.ed, a.file)
+                        if err == error.No {
+                            a.view.ed.Saved()
+                        } else {
+                            note = fmt.Sprintf("NOT SAVED: %v", err)
+                        }
+                    }
+                    'q', 'w' {
+                        a.close()
+                        return
+                    }
+                    else {
+                        return
+                    }
+                }
+            } else if typed != "" {
+                a.view.ed.Insert([]u8(typed))
+            } else {
+                return // a modifier alone
+            }
+        }
+    }
+    a.warned = false
+    a.name(note)
+    a.view.show(f64(a.out.H))
+}
+
+func pick(first bool, a edit.Motion, b edit.Motion) edit.Motion {
+    if first {
+        return a
+    }
+    return b
+}
+
+// take does what an event asks.
+func (a mut App) take(e x11.Event) {
+    match e {
+        x11.Event.Close {
+            a.close()
+        }
+        x11.Event.Resize(w, h) {
+            a.resized = a.resized || w != a.out.W || h != a.out.H
+        }
+        x11.Event.Scroll(d) {
+            a.view.goal += f64(d) * a.view.lineH * 3.0
+        }
+        x11.Event.Key(sym, mods, typed) {
+            a.key(sym, mods, typed)
+        }
+        x11.Event.Press(x, y, mods) {
+            a.view.ed.Click(a.view.place(x, y), mods & x11.Shift != 0, mods & x11.Control != 0)
+        }
+        x11.Event.Drag(x, y) {
+            a.view.ed.Click(a.view.place(x, y), true, false)
+            a.view.show(f64(a.out.H))
+        }
+        x11.Event.Release {
+            a.view.ed.Settle()
+        }
+        x11.Event.Paste(b) {
+            a.view.ed.Insert(b)
+            a.name("")
+            a.view.show(f64(a.out.H))
+        }
+        else {
+        }
+    }
+}
+
+func open(name string) (text.Doc, error) {
+    let data, err = os.ReadFile(name)
+    if errors.Is(err, os.ErrNotExist) {
+        return text.New([]u8{}), error.No // a new file
+    }
+    return text.New(data), err
+}
+
 func main() error {
     let start = time.Now()
     let args = os.Args()
@@ -164,119 +438,71 @@ func main() error {
         return error("usage: goosedit FILE")
     }
     let stats = os.Getenv("GOOSEDIT_STATS") != ""
-    let doc, ?derr = text.Open(args[1])
+    let doc, ?derr = open(args[1])
     let opened = time.Since(start)
     let data, ?ferr = fontFile()
     let f, ?perr = font.Parse(data)
-    let win, ?werr = x11.Open(args[1] + " - goosedit", 1100, 760)
+    let title = args[1] + " - goosedit"
+    let win, ?werr = x11.Open(title, 1100, 760)
     let conn, id = win.Handles()
-    let mut out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
+    let out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
     let scale = FontSize / f64(f.Units)
     let asc = f64(f.Ascent) * scale
     let tall = asc - f64(f.Descent - f.LineGap) * scale
     let cell = f64(f.Advance(f.Index('0'))) * scale
     let lineH = math.Ceil(tall * 1.15)
-    let mut v = View{ doc: doc, lineH: lineH, base: (lineH - tall) / 2.0 + asc, cell: cell, glyphs: Glyphs{ font: f } }
+    let view = View{ ed: edit.New(doc), lineH: lineH, base: (lineH - tall) / 2.0 + asc, cell: cell, glyphs: Glyphs{ font: f } }
+    let mut a = App{ view: view, win: win, out: out, file: args[1], title: title }
     let mut dirty = true
-    let mut size = false
     let mut last = time.Now()
     let mut frames = 0
     let mut work time.Duration
     let mut worst time.Duration
-    let mut e = x11.Event.None
     // an automatic trip through the file, for measuring
     let mut trip = 0
     if stats {
         trip = 300
     }
-    for {
-        e = win.Poll()
+    for !a.quit {
+        let mut e = a.win.Poll()
         if e is x11.Event.None && !dirty {
-            e = win.Wait()
+            e = a.win.Wait()
             last = time.Now()
         }
-        let h = f64(out.H)
-        for {
-            match e {
-                x11.Event.None {
-                    break
-                }
-                x11.Event.Close {
-                    return error.No
-                }
-                x11.Event.Resize(nw, nh) {
-                    size = size || nw != out.W || nh != out.H
-                    dirty = true
-                }
-                x11.Event.Expose {
-                    dirty = true
-                }
-                x11.Event.Scroll(d) {
-                    v.goal += f64(d) * v.lineH * 3.0
-                    dirty = true
-                }
-                x11.Event.Key(code, mods) {
-                    dirty = true
-                    match code {
-                        9 { // Escape
-                            return error.No
-                        }
-                        111 { // up
-                            v.goal -= v.lineH
-                        }
-                        116 {
-                            v.goal += v.lineH
-                        }
-                        112 { // page up
-                            v.goal -= h - v.lineH
-                        }
-                        117 {
-                            v.goal += h - v.lineH
-                        }
-                        110 { // home
-                            v.goal = 0.0
-                        }
-                        115 {
-                            v.goal = v.end(h)
-                        }
-                        else {
-                            let _ = mods
-                        }
-                    }
-                }
-                x11.Event.Other {
-                }
-            }
-            e = win.Poll()
+        for !(e is x11.Event.None) {
+            dirty = true
+            a.take(e)
+            e = a.win.Poll()
         }
-        if size {
-            let ?rerr = out.Resize(out.W, out.H)
-            size = false
+        if a.resized {
+            let ?rerr = a.out.Resize(a.out.W, a.out.H)
+            a.resized = false
         }
+        let h = f64(a.out.H)
         if trip > 0 {
-            v.goal += v.lineH * 7.0
+            a.view.goal += a.view.lineH * 7.0
             if trip == 150 {
-                v.goal = v.end(h) / 2.0
+                a.view.goal = a.view.end(h) / 2.0
             }
             trip--
         }
-        v.goal = max(min(v.goal, v.end(f64(out.H))), 0.0)
+        a.view.goal = max(min(a.view.goal, a.view.end(h)), 0.0)
         let now = time.Now()
-        let still = v.move(min(now.Sub(last).Seconds(), 0.05))
+        let still = a.view.move(min(now.Sub(last).Seconds(), 0.05))
         last = now
-        v.build(mut out)
+        a.view.build(mut a.out)
         let took = time.Since(now)
-        let same, ?draw = out.Draw(mut v.quads, Back)
+        let same, ?draw = a.out.Draw(mut a.view.quads, Back)
         frames++
         work += took
         worst = max(worst, took)
         if frames == 1 && stats {
             fmt.Println("file read in", opened, "first picture after", time.Since(start))
         }
-        size = !same
-        dirty = !still || size || trip > 0
+        a.resized = !same
+        dirty = !still || a.resized || trip > 0
         if stats && trip == 0 && !dirty {
-            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(v.quads), "pieces,", v.doc.Lines(), "lines")
+            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(a.view.quads), "pieces,", a.view.ed.Doc.Lines(), "lines")
             return error.No
         }
     }

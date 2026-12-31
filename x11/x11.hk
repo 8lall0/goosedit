@@ -16,6 +16,22 @@ func xcb_flush(c i64) i32
 func xcb_intern_atom(c i64, only u8, n u16, name string) u32
 func xcb_intern_atom_reply(c i64, cookie u32, err i64) i64
 func xcb_change_property(c i64, mode u8, id u32, prop u32, kind u32, format u8, n u32, data []u8) u32
+func xcb_set_selection_owner(c i64, id u32, sel u32, time u32) u32
+func xcb_convert_selection(c i64, id u32, sel u32, target u32, prop u32, time u32) u32
+func xcb_send_event(c i64, spread u8, to u32, mask u32, event []u8) u32
+func xcb_get_property(c i64, remove u8, id u32, prop u32, kind u32, at u32, n u32) u32
+func xcb_get_property_reply(c i64, cookie u32, err i64) i64
+func xcb_get_property_value(reply i64) i64
+func xcb_get_property_value_length(reply i64) i32
+func xcb_get_maximum_request_length(c i64) u32
+func xkb_context_new(flags i32) i64
+func xkb_x11_setup_xkb_extension(c i64, major u16, minor u16, flags i32, a i64, b i64, d i64, e i64) i32
+func xkb_x11_get_core_keyboard_device_id(c i64) i32
+func xkb_x11_keymap_new_from_device(ctx i64, c i64, id i32, flags i32) i64
+func xkb_x11_state_new_from_device(keymap i64, c i64, id i32) i64
+func xkb_state_update_mask(state i64, down u32, latched u32, locked u32, group0 u32, group1 u32, group2 u32) i32
+func xkb_state_key_get_utf8(state i64, key u32, out mut []u8, n u64) i32
+func xkb_state_key_get_one_sym(state i64, key u32) u32
 func xcb_poll_for_event(c i64) i64
 func xcb_wait_for_event(c i64) i64
 
@@ -32,18 +48,46 @@ enum Event {
     Close
     Expose
     Resize(i64, i64)
-    Key(i64, i64) // the key's code on the keyboard, and the modifiers held
-    Scroll(i64)   // wheel steps, down is positive
+    Key(i64, i64, string) // the key's sign (Left...), the modifiers held, what it types
+    Scroll(i64)           // wheel steps, down is positive
+    Press(i64, i64, i64)  // the left button went down at x, y, with the modifiers held
+    Drag(i64, i64)
+    Release
+    Paste([]u8) // the clipboard's text, after AskPaste
 }
 
 let Shift = 1
 let Control = 4
+let Alt = 8
+
+// the keys' signs, X11's own numbers; a letter key's is its letter
+let Escape = 0xff1b
+let Return = 0xff0d
+let Enter = 0xff8d // on the number pad
+let TabKey = 0xff09
+let BackSpace = 0xff08
+let Delete = 0xffff
+let Home = 0xff50
+let Left = 0xff51
+let Up = 0xff52
+let Right = 0xff53
+let Down = 0xff54
+let PageUp = 0xff55
+let PageDown = 0xff56
+let End = 0xff57
 
 // Window is a window; its connection to the server closes with the program.
 struct Window {
-    conn    i64
-    id      u32
-    delete_ u32
+    conn      i64
+    id        u32
+    delete_   u32
+    clipboard u32
+    utf8      u32
+    targets   u32
+    given     u32  // where a pasted text is put
+    keys      i64  // xkb's state
+    copied    []u8 // what others get when they paste
+    owner     bool
 }
 
 func u16at(b []u8, i i64) i64 {
@@ -82,17 +126,37 @@ func Open(title string, w i64, h i64) (Window, error) {
     let mut screen = make([]u8, 40)
     let _ = memmove(mut screen, it.data, 40)
     let mut win = Window{ conn: conn, id: xcb_generate_id(conn) }
-    // keys, buttons, exposure, size
-    let events = [1]u32{0x1 | 0x4 | 0x8000 | 0x20000}
+    // keys, buttons, the mouse while a button is down, exposure, size
+    let events = [1]u32{0x1 | 0x4 | 0x8 | 0x100 | 0x8000 | 0x20000}
     let _ = xcb_create_window(conn, 0, win.id, u32(u32at(screen, 0)), 0, 0, u16(w), u16(h), 0, 1, u32(u32at(screen, 32)), 0x800, events)
     win.delete_ = win.atom("WM_DELETE_WINDOW")
     let _ = xcb_change_property(conn, 0, win.id, win.atom("WM_PROTOCOLS"), 4, 32, 1, bytes4(win.delete_))
-    let _ = xcb_change_property(conn, 0, win.id, win.atom("_NET_WM_NAME"), win.atom("UTF8_STRING"), 8, u32(len(title)), []u8(title))
-    let _ = xcb_change_property(conn, 0, win.id, 39, 31, 8, u32(len(title)), []u8(title)) // WM_NAME, for old programs
     let _ = xcb_change_property(conn, 0, win.id, 67, 31, 8, 18, []u8("goosedit\0Goosedit\0")) // WM_CLASS
+    win.clipboard = win.atom("CLIPBOARD")
+    win.utf8 = win.atom("UTF8_STRING")
+    win.targets = win.atom("TARGETS")
+    win.Title(title)
+    win.given = win.atom("GOOSEDIT_PASTE")
+    if xkb_x11_setup_xkb_extension(conn, 1, 0, 0, 0, 0, 0, 0) == 0 {
+        return Window{}, error("x11: no XKB, the keyboard's extension")
+    }
+    let board = xkb_x11_get_core_keyboard_device_id(conn)
+    let keymap = xkb_x11_keymap_new_from_device(xkb_context_new(0), conn, board, 0)
+    if keymap == 0 {
+        return Window{}, error("x11: cannot read the keyboard's layout")
+    }
+    win.keys = xkb_x11_state_new_from_device(keymap, conn, board)
     let _ = xcb_map_window(conn, win.id)
     let _ = xcb_flush(conn)
     return win, error.No
+}
+
+// Title names the window.
+func (w Window) Title(title string) {
+    let b = []u8(title)
+    let _ = xcb_change_property(w.conn, 0, w.id, 39, 31, 8, u32(len(b)), b) // WM_NAME, for old programs
+    let _ = xcb_change_property(w.conn, 0, w.id, w.atom("_NET_WM_NAME"), w.utf8, 8, u32(len(b)), b)
+    let _ = xcb_flush(w.conn)
 }
 
 // Handles are the connection and the window's number, for the gpu package.
@@ -101,12 +165,12 @@ func (w Window) Handles() (i64, i64) {
 }
 
 // Poll is the next event, Event.None when none waits.
-func (w Window) Poll() Event {
+func (w mut Window) Poll() Event {
     return w.read(xcb_poll_for_event(w.conn))
 }
 
 // Wait waits for an event.
-func (w Window) Wait() Event {
+func (w mut Window) Wait() Event {
     let e = xcb_wait_for_event(w.conn)
     if e == 0 {
         return Event.Close // the server went away
@@ -114,7 +178,7 @@ func (w Window) Wait() Event {
     return w.read(e)
 }
 
-func (w Window) read(e i64) Event {
+func (w mut Window) read(e i64) Event {
     if e == 0 {
         if xcb_connection_has_error(w.conn) != 0 {
             return Event.Close
@@ -124,24 +188,52 @@ func (w Window) read(e i64) Event {
     let mut b = make([]u8, 32)
     let _ = memmove(mut b, e, 32)
     free(e)
+    let state = u16at(b, 28)
     match b[0] & 0x7f {
         2 {
-            return Event.Key(i64(b[1]), u16at(b, 28))
+            return w.key(u32(b[1]), state)
         }
         4 {
-            if b[1] == 4 {
-                return Event.Scroll(-1)
+            match b[1] {
+                1 {
+                    return Event.Press(i16at(b, 24), i16at(b, 26), state & 0xff)
+                }
+                4 {
+                    return Event.Scroll(-1)
+                }
+                5 {
+                    return Event.Scroll(1)
+                }
+                else {
+                    return Event.Other
+                }
             }
-            if b[1] == 5 {
-                return Event.Scroll(1)
+        }
+        5 {
+            if b[1] == 1 {
+                return Event.Release
             }
             return Event.Other
+        }
+        6 {
+            return Event.Drag(i16at(b, 24), i16at(b, 26))
         }
         12 {
             return Event.Expose
         }
         22 {
             return Event.Resize(u16at(b, 20), u16at(b, 22))
+        }
+        29 {
+            w.owner = false // someone else copied
+            return Event.Other
+        }
+        30 {
+            w.give(b)
+            return Event.Other
+        }
+        31 {
+            return w.pasted(b)
         }
         33 {
             if u32at(b, 12) == i64(w.delete_) {
@@ -153,4 +245,95 @@ func (w Window) read(e i64) Event {
             return Event.Other
         }
     }
+}
+
+func i16at(b []u8, i i64) i64 {
+    let v = u16at(b, i)
+    if v >= 0x8000 {
+        return v - 0x10000
+    }
+    return v
+}
+
+// shortcut: accents typed as two keys (dead keys) do nothing yet, until xkb's
+// compose tables are used
+func (w Window) key(code u32, state i64) Event {
+    let _ = xkb_state_update_mask(w.keys, u32(state & 0xff), 0, 0, 0, 0, u32(state >> 13 & 3))
+    let sym = i64(xkb_state_key_get_one_sym(w.keys, code))
+    let mut b = make([]u8, 32)
+    let n = i64(xkb_state_key_get_utf8(w.keys, code, mut b, 32))
+    let mut typed = ""
+    if n > 0 && n < 32 && b[0] >= 32 && b[0] != 127 && state & (Control | Alt) == 0 {
+        let s, err = string(b[:n])
+        if err == error.No {
+            typed = s
+        }
+    }
+    return Event.Key(sym, state & 0xff, typed)
+}
+
+// Copy puts b in the clipboard: others ask this window for it.
+func (w mut Window) Copy(b []u8) {
+    w.copied = clone(b)
+    w.owner = true
+    let _ = xcb_set_selection_owner(w.conn, w.id, w.clipboard, 0)
+    let _ = xcb_flush(w.conn)
+}
+
+// AskPaste asks for the clipboard's text: an Event.Paste brings it.
+func (w Window) AskPaste() {
+    let _ = xcb_convert_selection(w.conn, w.id, w.clipboard, w.utf8, w.given, 0)
+    let _ = xcb_flush(w.conn)
+}
+
+// give answers another program's request for the clipboard.
+func (w Window) give(b []u8) {
+    let to = u32(u32at(b, 12))
+    let target = u32(u32at(b, 20))
+    let mut prop = u32(u32at(b, 24))
+    if prop == 0 {
+        prop = target
+    }
+    // shortcut: a text over the server's limit (16 MB or so) is not given,
+    // until it is sent in parts (INCR)
+    let fits = len(w.copied) < i64(xcb_get_maximum_request_length(w.conn)) * 4 - 64
+    if target == w.targets {
+        let mut list = bytes4(w.targets)
+        append(mut list, bytes4(w.utf8)...)
+        let _ = xcb_change_property(w.conn, 0, to, prop, 4, 32, 2, list)
+    } else if target == w.utf8 && w.owner && fits {
+        let _ = xcb_change_property(w.conn, 0, to, prop, w.utf8, 8, u32(len(w.copied)), w.copied)
+    } else {
+        prop = 0
+    }
+    let mut answer = make([]u8, 32)
+    answer[0] = 31
+    // time, who asked, the clipboard, what was asked for
+    let _ = copy(mut answer[4:8], b[4:8])
+    let _ = copy(mut answer[8:20], b[12:24])
+    let _ = copy(mut answer[20:24], bytes4(prop))
+    let _ = xcb_send_event(w.conn, 0, to, 0, answer)
+    let _ = xcb_flush(w.conn)
+}
+
+func (w Window) pasted(b []u8) Event {
+    if u32at(b, 20) == 0 {
+        return Event.Other // the clipboard holds no text
+    }
+    let reply = xcb_get_property_reply(w.conn, xcb_get_property(w.conn, 1, w.id, w.given, 0, 0, 0x4000000), 0)
+    if reply == 0 {
+        return Event.Other
+    }
+    let mut head = make([]u8, 12)
+    let _ = memmove(mut head, reply, 12)
+    let n = i64(xcb_get_property_value_length(reply))
+    let mut text = make([]u8, max(n, 0))
+    if n > 0 {
+        let _ = memmove(mut text, xcb_get_property_value(reply), u64(n))
+    }
+    free(reply)
+    if u32at(head, 8) != i64(w.utf8) {
+        return Event.Other // shortcut: a very long text comes in parts (INCR), not read yet
+    }
+    return Event.Paste(text)
 }

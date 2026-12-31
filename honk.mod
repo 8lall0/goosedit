@@ -11,3 +11,5 @@ dir x11 {
 
 link vulkan
 link xcb
+link xkbcommon
+link xkbcommon-x11

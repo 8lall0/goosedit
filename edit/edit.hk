@@ -1,0 +1,503 @@
+// Package edit changes a text as an editor does: carets (several at once),
+// selections, undo.
+module edit
+
+import "bytes"
+import "text"
+import "slices"
+import "unicode"
+import "unicode/utf8"
+
+// Sel is a caret at Head, with the text to Anchor selected.
+struct Sel {
+    Anchor i64
+    Head   i64
+    want   i64 // the column up and down keep to, -1: none
+}
+
+func (s Sel) From() i64 {
+    return min(s.Anchor, s.Head)
+}
+
+func (s Sel) To() i64 {
+    return max(s.Anchor, s.Head)
+}
+
+struct change {
+    at  i64 // in the text before the step
+    old []u8
+    new []u8
+}
+
+struct step {
+    changes []change // from the text's start on, apart from each other
+    before  []Sel
+    after   []Sel
+    group   i64 // steps of one group are undone together
+}
+
+// Editor is an open text with its carets.
+struct Editor {
+    Doc    text.Doc
+    Sels   []Sel // in order and apart, never none
+    done   []step
+    undone []step
+    group  i64
+    typing bool // the last step was typing, and more typing joins it
+    saved  i64  // how many steps were done when it was saved, -1: gone
+}
+
+// New edits doc, the caret at its start.
+func New(doc own text.Doc) Editor {
+    return Editor{ Doc: doc, Sels: []Sel{Sel{ want: -1 }} }
+}
+
+// Changed reports whether there is something to save.
+func (e Editor) Changed() bool {
+    return len(e.done) != e.saved
+}
+
+// Saved notes that the text is saved as it is.
+func (e mut Editor) Saved() {
+    e.saved = len(e.done)
+    e.typing = false
+}
+
+func swap(d mut text.Doc, changes []change, back bool) {
+    if back {
+        // the last first: the places before it still hold
+        let mut shift = 0
+        for c in changes {
+            shift += len(c.new) - len(c.old)
+        }
+        for let mut i = len(changes) - 1; i >= 0; i-- {
+            shift -= len(changes[i].new) - len(changes[i].old)
+            let at = changes[i].at + shift
+            d.Replace(at, at + len(changes[i].new), changes[i].old)
+        }
+        return
+    }
+    for let mut i = len(changes) - 1; i >= 0; i-- {
+        d.Replace(changes[i].at, changes[i].at + len(changes[i].old), changes[i].new)
+    }
+}
+
+// Tab is a column's next stop.
+let Tab = 4
+
+// width is how many columns line takes.
+func width(line []u8) i64 {
+    let mut col = 0
+    for i in 0..len(line) {
+        if line[i] == '\t' {
+            col = (col / Tab + 1) * Tab
+        } else if line[i] & 0xc0 != 0x80 {
+            col++
+        }
+    }
+    return col
+}
+
+// Column is the column of the place at.
+func (e Editor) Column(at i64) i64 {
+    return width(e.Doc.Get(e.Doc.Start(e.Doc.LineOf(at)), at))
+}
+
+// At is the place in line at column col, or its end.
+func (e Editor) At(line i64, col i64) i64 {
+    let l = min(max(line, 0), e.Doc.Lines() - 1)
+    let from = e.Doc.Start(l)
+    // (a character is at most 4 bytes)
+    let b = e.Doc.Line(l, col * 4 + 4)
+    let mut at = 0
+    let mut c = 0
+    for at < len(b) && c < col {
+        if b[at] == '\t' {
+            c = (c / Tab + 1) * Tab
+            at++
+            if c > col && c - col > Tab / 2 {
+                at--
+                break
+            }
+            continue
+        }
+        let _, n = utf8.DecodeRune(b[at:])
+        at += n
+        c++
+    }
+    return from + at
+}
+
+// left and right are one character before and after at.
+func (e Editor) left(at i64) i64 {
+    let from = max(at - 4, 0)
+    let b = e.Doc.Get(from, at)
+    if bytes.HasSuffix(b, []u8("\r\n")) {
+        return at - 2
+    }
+    let _, n = utf8.DecodeLastRune(b)
+    return at - n
+}
+
+func (e Editor) right(at i64) i64 {
+    let b = e.Doc.Get(at, min(at + 4, e.Doc.Len()))
+    if bytes.HasPrefix(b, []u8("\r\n")) {
+        return at + 2
+    }
+    let _, n = utf8.DecodeRune(b)
+    return at + n
+}
+
+// kind sorts characters for moving by words: 0 space, 1 word, 2 other.
+func kind(b []u8) i64 {
+    let r, _ = utf8.DecodeRune(b)
+    if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+        return 1
+    }
+    if unicode.IsSpace(r) {
+        return 0
+    }
+    return 2
+}
+
+func (e Editor) word(start i64, dir i64) i64 {
+    let mut at = start
+    let mut was = 0
+    for {
+        let mut next = at
+        if dir < 0 {
+            next = e.left(at)
+        } else {
+            next = e.right(at)
+        }
+        if next == at {
+            return at
+        }
+        let k = kind(e.Doc.Get(min(at, next), max(at, next)))
+        if was != 0 && k != was {
+            return at
+        }
+        was = k
+        at = next
+    }
+    return at
+}
+
+// Motion is where a caret goes.
+enum Motion {
+    Left
+    Right
+    WordLeft
+    WordRight
+    Lines(i64) // down, or up when negative
+    LineStart
+    LineEnd
+    TextStart
+    TextEnd
+}
+
+// Move moves every caret; with extend the selections stretch along.
+func (e mut Editor) Move(m Motion, extend bool) {
+    e.typing = false
+    for i in 0..len(e.Sels) {
+        let s = e.Sels[i]
+        let mut to = s.Head
+        let mut want = -1
+        let some = s.Anchor != s.Head && !extend
+        match m {
+            Motion.Left {
+                to = e.left(s.Head)
+                if some {
+                    to = s.From()
+                }
+            }
+            Motion.Right {
+                to = e.right(s.Head)
+                if some {
+                    to = s.To()
+                }
+            }
+            Motion.WordLeft {
+                to = e.word(s.Head, -1)
+            }
+            Motion.WordRight {
+                to = e.word(s.Head, 1)
+            }
+            Motion.Lines(n) {
+                want = s.want
+                if want < 0 {
+                    want = e.Column(s.Head)
+                }
+                let line = e.Doc.LineOf(s.Head) + n
+                if line < 0 {
+                    to = 0
+                } else if line >= e.Doc.Lines() {
+                    to = e.Doc.Len()
+                } else {
+                    to = e.At(line, want)
+                }
+            }
+            Motion.LineStart {
+                // to the first sign, then to the line's start
+                let line = e.Doc.LineOf(s.Head)
+                let start = e.Doc.Start(line)
+                let b = e.Doc.Line(line, 4096)
+                let ink = start + len(b) - len(bytes.TrimLeft(b, " \t"))
+                to = ink
+                if s.Head == ink {
+                    to = start
+                }
+            }
+            Motion.LineEnd {
+                to = e.Doc.End(e.Doc.LineOf(s.Head))
+            }
+            Motion.TextStart {
+                to = 0
+            }
+            Motion.TextEnd {
+                to = e.Doc.Len()
+            }
+        }
+        let mut from = to
+        if extend {
+            from = s.Anchor
+        }
+        e.Sels[i] = Sel{ Anchor: from, Head: to, want: want }
+    }
+    e.join()
+}
+
+// join puts the selections in order and makes one of those that meet.
+func (e mut Editor) join() {
+    slices.SortFunc(mut e.Sels, func(a Sel, b Sel) i64 { return a.From() - b.From() })
+    let mut out []Sel
+    for s in e.Sels {
+        let n = len(out)
+        if n > 0 && (s.From() < out[n - 1].To() || s.From() == out[n - 1].From() || s.From() == s.To() && s.From() == out[n - 1].To()) {
+            let to = max(out[n - 1].To(), s.To())
+            let from = out[n - 1].From()
+            if s.Head < s.Anchor {
+                out[n - 1] = Sel{ Anchor: to, Head: from, want: -1 }
+            } else {
+                out[n - 1] = Sel{ Anchor: from, Head: to, want: -1 }
+            }
+            continue
+        }
+        append(mut out, s)
+    }
+    e.Sels = out
+}
+
+// Click puts the only caret at the place at, or stretches the last selection
+// to it, or adds a caret.
+func (e mut Editor) Click(at i64, extend bool, add bool) {
+    e.typing = false
+    if extend {
+        let n = len(e.Sels) - 1
+        e.Sels[n].Head = at
+        e.Sels[n].want = -1
+        // (not joined while the mouse is dragged: the last one stays last)
+        return
+    }
+    if !add {
+        truncate(mut e.Sels, 0)
+    }
+    append(mut e.Sels, Sel{ Anchor: at, Head: at, want: -1 })
+}
+
+// Settle ends a drag of the mouse.
+func (e mut Editor) Settle() {
+    e.join()
+}
+
+// All selects the whole text.
+func (e mut Editor) All() {
+    e.typing = false
+    e.Sels = []Sel{Sel{ Anchor: 0, Head: e.Doc.Len(), want: -1 }}
+}
+
+// Single leaves the first caret, with nothing selected.
+func (e mut Editor) Single() {
+    let mut s = e.Sels[0]
+    if len(e.Sels) == 1 {
+        s.Anchor = s.Head
+    }
+    e.Sels = []Sel{s}
+}
+
+// Next selects the word at the last caret, then its next place in the text
+// as well.
+func (e mut Editor) Next() {
+    e.typing = false
+    let n = len(e.Sels) - 1
+    let s = e.Sels[n]
+    if s.Anchor == s.Head {
+        let mut from = s.Head
+        let mut to = s.Head
+        for from > 0 && kind(e.Doc.Get(e.left(from), from)) == 1 {
+            from = e.left(from)
+        }
+        for to < e.Doc.Len() && kind(e.Doc.Get(to, e.right(to))) == 1 {
+            to = e.right(to)
+        }
+        e.Sels[n] = Sel{ Anchor: from, Head: to, want: -1 }
+        e.join()
+        return
+    }
+    let what = e.Doc.Get(s.From(), s.To())
+    let at = e.Find(what, s.To())
+    if at < 0 {
+        return
+    }
+    for o in e.Sels {
+        if o.From() == at {
+            return
+        }
+    }
+    append(mut e.Sels, Sel{ Anchor: at, Head: at + len(what), want: -1 })
+    e.join()
+}
+
+// Find is the first place of what from the place from on, going round at the
+// text's end; -1 when there is none.
+func (e Editor) Find(what []u8, from i64) i64 {
+    if len(what) == 0 {
+        return -1
+    }
+    let size = max(65536, 2 * len(what))
+    let mut at = from
+    let mut turned = false
+    for {
+        let b = e.Doc.Get(at, min(at + size, e.Doc.Len()))
+        let k = bytes.Index(b, what)
+        if k >= 0 {
+            return at + k
+        }
+        at += len(b) - len(what) + 1
+        if at + len(what) > e.Doc.Len() || len(b) < len(what) {
+            if turned {
+                return -1
+            }
+            turned = true
+            at = 0
+        } else if turned && at > from {
+            return -1
+        }
+    }
+    return -1
+}
+
+// apply does changes as one step; every caret goes after its change.
+func (e mut Editor) apply(changes own []change, typed bool) {
+    if !typed || !e.typing {
+        e.group++
+    }
+    e.typing = typed
+    let mut after []Sel
+    let mut shift = 0
+    for c in changes {
+        let at = c.at + shift + len(c.new)
+        append(mut after, Sel{ Anchor: at, Head: at, want: -1 })
+        shift += len(c.new) - len(c.old)
+    }
+    swap(mut e.Doc, changes, false)
+    if e.saved > len(e.done) {
+        e.saved = -1
+    }
+    append(mut e.done, step{ changes: changes, before: clone(e.Sels), after: clone(after), group: e.group })
+    truncate(mut e.undone, 0)
+    e.Sels = after
+    e.join()
+}
+
+// Insert puts b in the place of every selection.
+func (e mut Editor) Insert(b []u8) {
+    let mut changes []change
+    for s in e.Sels {
+        append(mut changes, change{ at: s.From(), old: e.Doc.Get(s.From(), s.To()), new: clone(b) })
+    }
+    e.apply(changes, len(b) <= 4 && !bytes.Equal(b, []u8("\n")))
+}
+
+// Newline starts a line as far in as the one before.
+func (e mut Editor) Newline() {
+    let mut changes []change
+    for s in e.Sels {
+        let line = e.Doc.Get(e.Doc.Start(e.Doc.LineOf(s.From())), s.From())
+        let mut add = []u8("\n")
+        append(mut add, line[:len(line) - len(bytes.TrimLeft(line, " \t"))]...)
+        append(mut changes, change{ at: s.From(), old: e.Doc.Get(s.From(), s.To()), new: add })
+    }
+    e.apply(changes, false)
+}
+
+// Delete removes the selections, or what m passes over where nothing is
+// selected.
+func (e mut Editor) Delete(m Motion) {
+    let before = clone(e.Sels)
+    let typing = e.typing
+    if !slices.ContainsFunc(e.Sels, func(s Sel) bool { return s.Anchor != s.Head }) {
+        e.Move(m, true)
+    }
+    let mut changes []change
+    for s in e.Sels {
+        append(mut changes, change{ at: s.From(), old: e.Doc.Get(s.From(), s.To()) })
+    }
+    let whole = slices.ContainsFunc(changes, func(c change) bool { return len(c.old) > 0 })
+    if !whole {
+        e.Sels = before
+        return
+    }
+    e.typing = typing
+    e.apply(changes, true)
+    e.done[len(e.done) - 1].before = before
+}
+
+// Undo takes back the last step.
+func (e mut Editor) Undo() {
+    e.typing = false
+    let n = len(e.done)
+    if n == 0 {
+        return
+    }
+    let group = e.done[n - 1].group
+    for len(e.done) > 0 && e.done[len(e.done) - 1].group == group {
+        let last = len(e.done) - 1
+        let s = clone(e.done[last])
+        truncate(mut e.done, last)
+        swap(mut e.Doc, s.changes, true)
+        e.Sels = clone(s.before)
+        append(mut e.undone, s)
+    }
+}
+
+// Redo does what Undo took back.
+func (e mut Editor) Redo() {
+    e.typing = false
+    let n = len(e.undone)
+    if n == 0 {
+        return
+    }
+    let group = e.undone[n - 1].group
+    for len(e.undone) > 0 && e.undone[len(e.undone) - 1].group == group {
+        let last = len(e.undone) - 1
+        let s = clone(e.undone[last])
+        truncate(mut e.undone, last)
+        swap(mut e.Doc, s.changes, false)
+        e.Sels = clone(s.after)
+        append(mut e.done, s)
+    }
+    e.join()
+}
+
+// Selected is the selected text; several selections are joined by newlines.
+func (e Editor) Selected() []u8 {
+    let mut out []u8
+    for i, s in e.Sels {
+        if i > 0 {
+            append(mut out, '\n')
+        }
+        append(mut out, e.Doc.Get(s.From(), s.To())...)
+    }
+    return out
+}
