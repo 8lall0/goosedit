@@ -1,0 +1,284 @@
+// goosedit: a text editor. For now it opens a file and scrolls it.
+module main
+
+import "fmt"
+import "font"
+import "gpu"
+import "math"
+import "os"
+import "os/exec"
+import "strings"
+import "text"
+import "time"
+import "unicode/utf8"
+import "x11"
+
+// colors are 0xAABBGGRR
+let Back u32 = 0xff221b17
+let Ink u32 = 0xffd4c8c0
+let Faint u32 = 0xff6e5f56
+let Bar u32 = 0x60a09088
+
+let FontSize = 15.0
+let Pad = 12.0
+
+// Slot is where a glyph is in the sheet, and how it is placed.
+struct Slot {
+    u    f32
+    v    f32
+    w    f32
+    h    f32
+    left f32
+    top  f32
+}
+
+// Glyphs draws glyphs when they are first needed and keeps them.
+struct Glyphs {
+    font  font.Font
+    slots map[rune]Slot
+    x     i64 // the next free place in the sheet
+    y     i64
+    row   i64 // the height of the row being filled
+}
+
+func (g mut Glyphs) slot(r rune, out mut gpu.Gpu) Slot {
+    let s, found = g.slots.get(r)
+    if found {
+        return s
+    }
+    let d = g.font.Draw(g.font.Index(r), FontSize)
+    if g.x + d.W > gpu.SheetSize {
+        g.x = 0
+        g.y += g.row + 1
+        g.row = 0
+    }
+    let mut made Slot
+    // shortcut: once the sheet is full new glyphs stay blank, when a text uses thousands of signs
+    if d.W > 0 && g.y + d.H <= gpu.SheetSize {
+        out.Paint(g.x, g.y, d.W, d.H, d.Pix)
+        made = Slot{ u: f32(g.x), v: f32(g.y), w: f32(d.W), h: f32(d.H), left: f32(d.Left), top: f32(d.Top) }
+        g.x += d.W + 1
+        g.row = max(g.row, d.H)
+    }
+    g.slots.set(r, made)
+    return made
+}
+
+// View is what the window shows of a document.
+struct View {
+    doc    text.Doc
+    glyphs Glyphs
+    quads  []gpu.Quad
+    top    f64 // the pixel of the text at the window's top
+    goal   f64 // where top is moving to
+    lineH  f64
+    base   f64 // from a line's top to its baseline
+    cell   f64 // a character's width
+}
+
+func (v View) end(h f64) f64 {
+    return max(f64(v.doc.Lines()) * v.lineH + 2.0 * Pad - h, 0.0)
+}
+
+// move brings top closer to goal after dt seconds, and reports whether it
+// has arrived.
+func (v mut View) move(dt f64) bool {
+    let left = v.goal - v.top
+    if math.Abs(left) < 0.5 {
+        v.top = v.goal
+        return true
+    }
+    v.top += left * (1.0 - math.Exp(-dt * 22.0))
+    return false
+}
+
+func (v mut View) text(b []u8, x f64, y f64, w f64, color u32, out mut gpu.Gpu) {
+    let baseline = f32(math.Floor(y + v.base + 0.5))
+    let mut col = 0
+    let mut i = 0
+    for i < len(b) {
+        let mut r = rune(b[i])
+        let mut n = 1
+        if b[i] >= 128 {
+            r, n = utf8.DecodeRune(b[i:])
+        }
+        i += n
+        if r == '\t' {
+            col = (col / 4 + 1) * 4
+            continue
+        }
+        let at = x + f64(col) * v.cell
+        if at > w {
+            return
+        }
+        col++
+        if r == ' ' {
+            continue
+        }
+        let s = v.glyphs.slot(r, mut out)
+        if s.w > 0.0 {
+            append(mut v.quads, gpu.Quad{ X: f32(math.Floor(at + 0.5)) + s.left, Y: baseline - s.top, W: s.w, H: s.h, U: s.u, V: s.v, Color: color })
+        }
+    }
+}
+
+// build lists what to draw for a window of w x h.
+func (v mut View) build(out mut gpu.Gpu) {
+    let w = f64(out.W)
+    let h = f64(out.H)
+    truncate(mut v.quads, 0)
+    let lines = v.doc.Lines()
+    let digits = len(str(lines))
+    let left = Pad + f64(digits) * v.cell + 2.0 * Pad
+    let first = max(i64((v.top - Pad) / v.lineH), 0)
+    let most = i64(w / v.cell) * 4 + 16 // a character is at most 4 bytes
+    for i in first..min(first + i64(h / v.lineH) + 2, lines) {
+        let y = f64(i) * v.lineH + Pad - v.top
+        let num = str(i + 1)
+        v.text([]u8(num), Pad + f64(digits - len(num)) * v.cell, y, w, Faint, mut out)
+        let line = v.doc.Line(i, most)
+        v.text(line, left, y, w, Ink, mut out)
+    }
+    let end = v.end(h)
+    if end > 0.0 {
+        let size = max(h * h / (end + h), 32.0)
+        append(mut v.quads, gpu.Quad{ X: f32(w - 9.0), Y: f32((h - size) * v.top / end), W: 7.0, H: f32(size), U: -1.0, Color: Bar })
+    }
+}
+
+func fontFile() ([]u8, error) {
+    let named = os.Getenv("GOOSEDIT_FONT")
+    if named != "" {
+        return os.ReadFile(named)
+    }
+    // shortcut: asks fontconfig's program, until goosedit has a font of its own
+    let out, ?err = exec.Command("fc-match", "-f", "%{file}", "monospace:fontformat=TrueType").Output()
+    let name, ?serr = string(out)
+    return os.ReadFile(strings.TrimSpace(name))
+}
+
+func main() error {
+    let start = time.Now()
+    let args = os.Args()
+    if len(args) != 2 {
+        return error("usage: goosedit FILE")
+    }
+    let stats = os.Getenv("GOOSEDIT_STATS") != ""
+    let doc, ?derr = text.Open(args[1])
+    let opened = time.Since(start)
+    let data, ?ferr = fontFile()
+    let f, ?perr = font.Parse(data)
+    let win, ?werr = x11.Open(args[1] + " - goosedit", 1100, 760)
+    let conn, id = win.Handles()
+    let mut out, ?gerr = gpu.Open(conn, id, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
+    let scale = FontSize / f64(f.Units)
+    let asc = f64(f.Ascent) * scale
+    let tall = asc - f64(f.Descent - f.LineGap) * scale
+    let cell = f64(f.Advance(f.Index('0'))) * scale
+    let lineH = math.Ceil(tall * 1.15)
+    let mut v = View{ doc: doc, lineH: lineH, base: (lineH - tall) / 2.0 + asc, cell: cell, glyphs: Glyphs{ font: f } }
+    let mut dirty = true
+    let mut size = false
+    let mut last = time.Now()
+    let mut frames = 0
+    let mut work time.Duration
+    let mut worst time.Duration
+    let mut e = x11.Event.None
+    // an automatic trip through the file, for measuring
+    let mut trip = 0
+    if stats {
+        trip = 300
+    }
+    for {
+        e = win.Poll()
+        if e is x11.Event.None && !dirty {
+            e = win.Wait()
+            last = time.Now()
+        }
+        let h = f64(out.H)
+        for {
+            match e {
+                x11.Event.None {
+                    break
+                }
+                x11.Event.Close {
+                    return error.No
+                }
+                x11.Event.Resize(nw, nh) {
+                    size = size || nw != out.W || nh != out.H
+                    dirty = true
+                }
+                x11.Event.Expose {
+                    dirty = true
+                }
+                x11.Event.Scroll(d) {
+                    v.goal += f64(d) * v.lineH * 3.0
+                    dirty = true
+                }
+                x11.Event.Key(code, mods) {
+                    dirty = true
+                    match code {
+                        9 { // Escape
+                            return error.No
+                        }
+                        111 { // up
+                            v.goal -= v.lineH
+                        }
+                        116 {
+                            v.goal += v.lineH
+                        }
+                        112 { // page up
+                            v.goal -= h - v.lineH
+                        }
+                        117 {
+                            v.goal += h - v.lineH
+                        }
+                        110 { // home
+                            v.goal = 0.0
+                        }
+                        115 {
+                            v.goal = v.end(h)
+                        }
+                        else {
+                            let _ = mods
+                        }
+                    }
+                }
+                x11.Event.Other {
+                }
+            }
+            e = win.Poll()
+        }
+        if size {
+            let ?rerr = out.Resize(out.W, out.H)
+            size = false
+        }
+        if trip > 0 {
+            v.goal += v.lineH * 7.0
+            if trip == 150 {
+                v.goal = v.end(h) / 2.0
+            }
+            trip--
+        }
+        v.goal = max(min(v.goal, v.end(f64(out.H))), 0.0)
+        let now = time.Now()
+        let still = v.move(min(now.Sub(last).Seconds(), 0.05))
+        last = now
+        v.build(mut out)
+        let took = time.Since(now)
+        let same, ?draw = out.Draw(mut v.quads, Back)
+        frames++
+        work += took
+        worst = max(worst, took)
+        if frames == 1 && stats {
+            fmt.Println("file read in", opened, "first picture after", time.Since(start))
+        }
+        size = !same
+        dirty = !still || size || trip > 0
+        if stats && trip == 0 && !dirty {
+            fmt.Println(frames, "pictures; made in", work / time.Duration(frames), "each, the slowest", worst, "of", len(v.quads), "pieces,", v.doc.Lines(), "lines")
+            return error.No
+        }
+    }
+    return error.No
+}

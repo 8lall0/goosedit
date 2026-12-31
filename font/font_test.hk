@@ -1,0 +1,26 @@
+module font
+
+import "testing"
+
+// an L-shaped area of 3 pixels, one of them half covered
+func TestCoverage(t mut testing.T) {
+    let mut acc = make([]f64, 4 * 2)
+    edge(mut acc, 4, 2, 0.0, 0.0, 0.0, 2.0)
+    edge(mut acc, 4, 2, 1.5, 2.0, 1.5, 0.0)
+    let mut sum = 0.0
+    let mut got []f64
+    for x in 0..3 {
+        sum += acc[x]
+        append(mut got, sum)
+    }
+    if got[0] != 1.0 || got[1] != 0.5 || got[2] != 0.0 {
+        t.Errorf("coverage %v", got)
+    }
+}
+
+func TestDamaged(t mut testing.T) {
+    let _, err = Parse([]u8("not a font"))
+    if err == error.No {
+        t.Errorf("accepted")
+    }
+}

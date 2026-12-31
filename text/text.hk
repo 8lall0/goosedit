@@ -1,0 +1,50 @@
+// Package text holds an open file as bytes and where its lines start.
+module text
+
+import "bytes"
+import "os"
+
+// Doc is a file's text.
+struct Doc {
+    data   []u8
+    starts []i64 // the first byte of each line
+}
+
+// New is a document of data.
+func New(data own []u8) Doc {
+    let mut starts = []i64{0}
+    let mut at = 0
+    for {
+        let n = bytes.IndexByte(data[at:], '\n')
+        if n < 0 {
+            break
+        }
+        at += n + 1
+        append(mut starts, at)
+    }
+    return Doc{ data: data, starts: starts }
+}
+
+// Open reads a file.
+func Open(name string) (Doc, error) {
+    let data, ?err = os.ReadFile(name)
+    return New(data), error.No
+}
+
+// Lines is how many lines there are, at least 1.
+func (d Doc) Lines() i64 {
+    return len(d.starts)
+}
+
+// Line is a copy of line i without its line ending, at most limit bytes of it.
+func (d Doc) Line(i i64, limit i64) []u8 {
+    let from = d.starts[i]
+    let mut to = len(d.data)
+    if i + 1 < len(d.starts) {
+        to = d.starts[i + 1] - 1
+        if to > from && d.data[to - 1] == '\r' {
+            to--
+        }
+    }
+    return clone(d.data[from:min(to, from + limit)])
+}

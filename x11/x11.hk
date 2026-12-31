@@ -1,0 +1,156 @@
+// Package x11 is a window on X11, with its events.
+module x11
+
+// libxcb's functions. Its pointers are i64 here and never leave this module,
+// but for Handles, which Vulkan needs.
+func free(p i64)
+func memmove(to mut []u8, from i64, n u64) i64
+func xcb_connect(display i64, screen i64) i64
+func xcb_connection_has_error(c i64) i32
+func xcb_get_setup(c i64) i64
+func xcb_setup_roots_iterator(setup i64) screens
+func xcb_generate_id(c i64) u32
+func xcb_create_window(c i64, depth u8, id u32, parent u32, x i16, y i16, w u16, h u16, border u16, class u16, visual u32, mask u32, values [1]u32) u32
+func xcb_map_window(c i64, id u32) u32
+func xcb_flush(c i64) i32
+func xcb_intern_atom(c i64, only u8, n u16, name string) u32
+func xcb_intern_atom_reply(c i64, cookie u32, err i64) i64
+func xcb_change_property(c i64, mode u8, id u32, prop u32, kind u32, format u8, n u32, data []u8) u32
+func xcb_poll_for_event(c i64) i64
+func xcb_wait_for_event(c i64) i64
+
+struct screens {
+    data  i64
+    rem   i32
+    index i32
+}
+
+// Event is what happened to the window.
+enum Event {
+    None // nothing waits
+    Other
+    Close
+    Expose
+    Resize(i64, i64)
+    Key(i64, i64) // the key's code on the keyboard, and the modifiers held
+    Scroll(i64)   // wheel steps, down is positive
+}
+
+let Shift = 1
+let Control = 4
+
+// Window is a window; its connection to the server closes with the program.
+struct Window {
+    conn    i64
+    id      u32
+    delete_ u32
+}
+
+func u16at(b []u8, i i64) i64 {
+    return i64(b[i]) | i64(b[i + 1]) << 8
+}
+
+func u32at(b []u8, i i64) i64 {
+    return u16at(b, i) | u16at(b, i + 2) << 16
+}
+
+func (w Window) atom(name string) u32 {
+    let reply = xcb_intern_atom_reply(w.conn, xcb_intern_atom(w.conn, 0, u16(len(name)), name), 0)
+    if reply == 0 {
+        return 0
+    }
+    let mut b = make([]u8, 12)
+    let _ = memmove(mut b, reply, 12)
+    free(reply)
+    return u32(u32at(b, 8))
+}
+
+func bytes4(v u32) []u8 {
+    return []u8{u8(v & 255), u8(v >> 8 & 255), u8(v >> 16 & 255), u8(v >> 24)}
+}
+
+// Open opens a window of w x h pixels.
+func Open(title string, w i64, h i64) (Window, error) {
+    let conn = xcb_connect(0, 0)
+    if xcb_connection_has_error(conn) != 0 {
+        return Window{}, error("x11: no display")
+    }
+    let it = xcb_setup_roots_iterator(xcb_get_setup(conn))
+    if it.rem == 0 {
+        return Window{}, error("x11: no screen")
+    }
+    let mut screen = make([]u8, 40)
+    let _ = memmove(mut screen, it.data, 40)
+    let mut win = Window{ conn: conn, id: xcb_generate_id(conn) }
+    // keys, buttons, exposure, size
+    let events = [1]u32{0x1 | 0x4 | 0x8000 | 0x20000}
+    let _ = xcb_create_window(conn, 0, win.id, u32(u32at(screen, 0)), 0, 0, u16(w), u16(h), 0, 1, u32(u32at(screen, 32)), 0x800, events)
+    win.delete_ = win.atom("WM_DELETE_WINDOW")
+    let _ = xcb_change_property(conn, 0, win.id, win.atom("WM_PROTOCOLS"), 4, 32, 1, bytes4(win.delete_))
+    let _ = xcb_change_property(conn, 0, win.id, win.atom("_NET_WM_NAME"), win.atom("UTF8_STRING"), 8, u32(len(title)), []u8(title))
+    let _ = xcb_change_property(conn, 0, win.id, 39, 31, 8, u32(len(title)), []u8(title)) // WM_NAME, for old programs
+    let _ = xcb_change_property(conn, 0, win.id, 67, 31, 8, 18, []u8("goosedit\0Goosedit\0")) // WM_CLASS
+    let _ = xcb_map_window(conn, win.id)
+    let _ = xcb_flush(conn)
+    return win, error.No
+}
+
+// Handles are the connection and the window's number, for the gpu package.
+func (w Window) Handles() (i64, i64) {
+    return w.conn, i64(w.id)
+}
+
+// Poll is the next event, Event.None when none waits.
+func (w Window) Poll() Event {
+    return w.read(xcb_poll_for_event(w.conn))
+}
+
+// Wait waits for an event.
+func (w Window) Wait() Event {
+    let e = xcb_wait_for_event(w.conn)
+    if e == 0 {
+        return Event.Close // the server went away
+    }
+    return w.read(e)
+}
+
+func (w Window) read(e i64) Event {
+    if e == 0 {
+        if xcb_connection_has_error(w.conn) != 0 {
+            return Event.Close
+        }
+        return Event.None
+    }
+    let mut b = make([]u8, 32)
+    let _ = memmove(mut b, e, 32)
+    free(e)
+    match b[0] & 0x7f {
+        2 {
+            return Event.Key(i64(b[1]), u16at(b, 28))
+        }
+        4 {
+            if b[1] == 4 {
+                return Event.Scroll(-1)
+            }
+            if b[1] == 5 {
+                return Event.Scroll(1)
+            }
+            return Event.Other
+        }
+        12 {
+            return Event.Expose
+        }
+        22 {
+            return Event.Resize(u16at(b, 20), u16at(b, 22))
+        }
+        33 {
+            if u32at(b, 12) == i64(w.delete_) {
+                return Event.Close
+            }
+            return Event.Other
+        }
+        else {
+            return Event.Other
+        }
+    }
+}

@@ -1,0 +1,135 @@
+// Vulkan's functions, and the C memory its structs are written in. Vulkan's
+// pointers and handles are i64 and stay in this module.
+module gpu
+
+import "fmt"
+
+func malloc(n u64) i64
+func memcpy(to i64, from []u8, n u64) i64
+
+// first is the first of the quads to copy, mut for its own address: a read one
+// may be a copy
+func mempcpy(to i64, first mut Quad, n u64) i64
+
+func vkCreateInstance(info i64, alloc i64, out mut i64) i32
+func vkEnumeratePhysicalDevices(instance i64, n mut u32, out mut [16]i64) i32
+func vkGetPhysicalDeviceProperties(gpu i64, out mut [256]u32)
+func vkGetPhysicalDeviceMemoryProperties(gpu i64, out mut [130]u32)
+func vkGetPhysicalDeviceQueueFamilyProperties(gpu i64, n mut u32, out mut [96]u32)
+func vkCreateXcbSurfaceKHR(instance i64, info i64, alloc i64, out mut i64) i32
+func vkGetPhysicalDeviceSurfaceSupportKHR(gpu i64, family u32, surface i64, out mut u32) i32
+func vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu i64, surface i64, out mut [13]u32) i32
+func vkGetPhysicalDeviceSurfaceFormatsKHR(gpu i64, surface i64, n mut u32, out mut [128]u32) i32
+func vkCreateDevice(gpu i64, info i64, alloc i64, out mut i64) i32
+func vkGetDeviceQueue(dev i64, family u32, index u32, out mut i64)
+func vkDeviceWaitIdle(dev i64) i32
+func vkCreateSwapchainKHR(dev i64, info i64, alloc i64, out mut i64) i32
+func vkDestroySwapchainKHR(dev i64, chain i64, alloc i64)
+func vkGetSwapchainImagesKHR(dev i64, chain i64, n mut u32, out mut [16]i64) i32
+func vkCreateImageView(dev i64, info i64, alloc i64, out mut i64) i32
+func vkDestroyImageView(dev i64, view i64, alloc i64)
+func vkCreateShaderModule(dev i64, info i64, alloc i64, out mut i64) i32
+func vkCreateDescriptorSetLayout(dev i64, info i64, alloc i64, out mut i64) i32
+func vkCreatePipelineLayout(dev i64, info i64, alloc i64, out mut i64) i32
+func vkCreateGraphicsPipelines(dev i64, cache i64, n u32, info i64, alloc i64, out mut i64) i32
+func vkCreateDescriptorPool(dev i64, info i64, alloc i64, out mut i64) i32
+func vkAllocateDescriptorSets(dev i64, info i64, out mut i64) i32
+func vkUpdateDescriptorSets(dev i64, n u32, writes i64, copies u32, copy i64)
+func vkCreateSampler(dev i64, info i64, alloc i64, out mut i64) i32
+func vkCreateBuffer(dev i64, info i64, alloc i64, out mut i64) i32
+func vkGetBufferMemoryRequirements(dev i64, buffer i64, out mut [3]i64)
+func vkBindBufferMemory(dev i64, buffer i64, mem i64, at i64) i32
+func vkCreateImage(dev i64, info i64, alloc i64, out mut i64) i32
+func vkGetImageMemoryRequirements(dev i64, image i64, out mut [3]i64)
+func vkBindImageMemory(dev i64, image i64, mem i64, at i64) i32
+func vkAllocateMemory(dev i64, info i64, alloc i64, out mut i64) i32
+func vkMapMemory(dev i64, mem i64, at i64, size i64, flags u32, out mut i64) i32
+func vkCreateCommandPool(dev i64, info i64, alloc i64, out mut i64) i32
+func vkAllocateCommandBuffers(dev i64, info i64, out mut i64) i32
+func vkCreateSemaphore(dev i64, info i64, alloc i64, out mut i64) i32
+func vkDestroySemaphore(dev i64, sem i64, alloc i64)
+func vkCreateFence(dev i64, info i64, alloc i64, out mut i64) i32
+func vkWaitForFences(dev i64, n u32, fence mut i64, all u32, timeout i64) i32
+func vkResetFences(dev i64, n u32, fence mut i64) i32
+func vkAcquireNextImageKHR(dev i64, chain i64, timeout i64, sem i64, fence i64, out mut u32) i32
+func vkBeginCommandBuffer(cmd i64, info i64) i32
+func vkEndCommandBuffer(cmd i64) i32
+func vkQueueSubmit(queue i64, n u32, info i64, fence i64) i32
+func vkQueuePresentKHR(queue i64, info i64) i32
+func vkCmdPipelineBarrier(cmd i64, from u32, to u32, flags u32, nm u32, m i64, nb u32, b i64, ni u32, i i64)
+func vkCmdCopyBufferToImage(cmd i64, buffer i64, image i64, layout u32, n u32, regions i64)
+func vkCmdBeginRendering(cmd i64, info i64)
+func vkCmdEndRendering(cmd i64)
+func vkCmdBindPipeline(cmd i64, point u32, pipe i64)
+func vkCmdBindDescriptorSets(cmd i64, point u32, layout i64, first u32, n u32, sets i64, dyn u32, offsets i64)
+func vkCmdBindVertexBuffers(cmd i64, first u32, n u32, buffers i64, offsets i64)
+func vkCmdPushConstants(cmd i64, layout i64, stages u32, at u32, size u32, data i64)
+func vkCmdSetViewport(cmd i64, first u32, n u32, v i64)
+func vkCmdSetScissor(cmd i64, first u32, n u32, r i64)
+func vkCmdDraw(cmd i64, vertices u32, instances u32, first u32, firstInstance u32)
+
+let memSize = 32768
+
+// mem is a piece of C memory, filled from the start and emptied at once.
+struct mem {
+    base i64
+    used i64
+}
+
+func newMem() mem {
+    let base = malloc(u64(memSize))
+    if base == 0 {
+        panic("out of memory")
+    }
+    return mem{ base: base }
+}
+
+// bytes puts b in the memory and gives its address.
+func (m mut mem) bytes(b []u8) i64 {
+    let at = (m.used + 7) / 8 * 8
+    if at + len(b) > memSize {
+        panic("gpu: the memory for Vulkan's structs is full")
+    }
+    let _ = memcpy(m.base + at, b, u64(len(b)))
+    m.used = at + len(b)
+    return m.base + at
+}
+
+func (m mut mem) str(s string) i64 {
+    return m.bytes([]u8(s + "\0"))
+}
+
+// rec writes a C struct (or an array of them) and gives its address. layout
+// has a letter for each field, i for 4 bytes and p for 8, placed as C does;
+// check/layouts.py compares it with Vulkan's headers by the struct's name.
+func (m mut mem) rec(name string, layout string, vals ...i64) i64 {
+    if len(layout) != len(vals) {
+        panic(fmt.Sprintf("gpu: %v has %v fields, %v given", name, len(layout), len(vals)))
+    }
+    let mut b []u8
+    let mut wide = false
+    for i, v in vals {
+        let mut size = 4
+        if layout[i] == 'p' {
+            size = 8
+            wide = true
+        }
+        for len(b) % size != 0 {
+            append(mut b, 0)
+        }
+        for k in 0..size {
+            append(mut b, u8(v >> (k * 8) & 255))
+        }
+    }
+    for wide && len(b) % 8 != 0 {
+        append(mut b, 0)
+    }
+    return m.bytes(b)
+}
+
+func ok(what string, r i32) error {
+    if r < 0 {
+        return error(fmt.Sprintf("gpu: %v failed (%v)", what, r))
+    }
+    return error.No
+}
