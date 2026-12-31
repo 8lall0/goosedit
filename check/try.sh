@@ -52,6 +52,13 @@ mkdir "$P/aa"; sleep 1.3; keys menu:60,40 wait:0.1 click:80,82 up type:in Return
 [ -d "$P/aa/in" ] && echo "ok   a folder of another program, and a new one in it" || { echo "FAIL a new folder"; fail=1; }
 ends ctrl+q
 
+printf 'ab{c\ncd(e)\n}ef\n' > "$P/a.txt"; start "$P/a.txt"
+keys ctrl+End Up Home alt+shift+Down type:x Escape ctrl+Home Right Right ctrl+m type:y ctrl+s wait:0.3
+is "carets one under the other, and the matching bracket" "$P/a.txt" $'ab{c\ncd(e)\nxy}ef\nx'
+keys ctrl+shift+p type:selectall wait:0.1 Return type:k ctrl+shift+p type:saveall wait:0.1 Return wait:0.3
+is "commands by name" "$P/a.txt" k
+ends ctrl+q
+
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
 keys type:kept wait:1.4; kill -9 $Q; wait $Q 2>/dev/null
 is "not saved yet" "$P/a.txt" sun

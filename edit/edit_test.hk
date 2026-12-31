@@ -227,3 +227,29 @@ func TestRewrite(t mut testing.T) {
         e.Redo()
     }
 }
+
+func TestBox(t mut testing.T) {
+    let mut e = New(text.New([]u8("abcd\n\nabé\nabcdef")))
+    e.Box(0, 3, 3, 1)
+    if len(e.Sels) != 3 || e.Sels[0].Anchor != 3 || e.Sels[0].Head != 1 || e.Sels[1].From() != 7 || e.Sels[1].To() != 10 {
+        t.Errorf("%v", e.Sels)
+    }
+    e.Paste([]u8("1\n2\n3\n"))
+    if all(e) != "a1d\n\na2\na3def" {
+        t.Errorf("%q", all(e))
+    }
+    e.Paste([]u8("x\ny"))
+    if all(e) != "a1x\nyd\n\na2x\ny\na3x\nydef" {
+        t.Errorf("%q", all(e))
+    }
+    let mut f = New(text.New([]u8("abc\nd\nabc")))
+    f.Select(3, 3)
+    f.More(true)
+    f.More(false)
+    f.More(false)
+    f.More(false)
+    f.Insert([]u8("!"))
+    if all(f) != "abc!\nd!\nabc!" {
+        t.Errorf("%q", all(f))
+    }
+}

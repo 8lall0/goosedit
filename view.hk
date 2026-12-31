@@ -13,6 +13,7 @@ import "tree"
 import "ui"
 import "unicode"
 import "unicode/utf8"
+import "x11"
 
 // colors are 0xAABBGGRR
 let Comment u32 = 0xff7e7468
@@ -33,6 +34,57 @@ let ToLine = "Go to line: "
 let Replace = "Replace all: "
 let With = "With: "
 let GoTo = "Go to file: "
+let Commands = "Do: "
+
+// Command is something a key does.
+struct Command {
+    name string
+    keys string
+    sym  i64
+    mods i64
+}
+
+let shift = x11.Shift
+let ctrl = x11.Control
+let alt = x11.Alt
+let AllCommands = [36]Command{
+    Command{ name: "Go to file", keys: "Ctrl+P", sym: 'p', mods: ctrl },
+    Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl },
+    Command{ name: "Go to definition", keys: "F12", sym: x11.F12 },
+    Command{ name: "Go back", keys: "Alt+Left", sym: x11.Left, mods: alt },
+    Command{ name: "Go to matching bracket", keys: "Ctrl+M", sym: 'm', mods: ctrl },
+    Command{ name: "Find", keys: "Ctrl+F", sym: 'f', mods: ctrl },
+    Command{ name: "Find in the folder", keys: "Ctrl+Shift+F", sym: 'F', mods: ctrl | shift },
+    Command{ name: "Replace all", keys: "Ctrl+H", sym: 'h', mods: ctrl },
+    Command{ name: "Next place in the list", keys: "F4", sym: x11.F4 },
+    Command{ name: "Uses of the name", keys: "Shift+F12", sym: x11.F12, mods: shift },
+    Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2 },
+    Command{ name: "Run the program", keys: "F5", sym: x11.F5 },
+    Command{ name: "Stop the program", keys: "Shift+F5", sym: x11.F5, mods: shift },
+    Command{ name: "Test the folder", keys: "F6", sym: x11.F6 },
+    Command{ name: "Format", keys: "Ctrl+Shift+I", sym: 'I', mods: ctrl | shift },
+    Command{ name: "Comment", keys: "Ctrl+/", sym: '/', mods: ctrl },
+    Command{ name: "Indent", keys: "Tab", sym: x11.TabKey },
+    Command{ name: "Indent less", keys: "Shift+Tab", sym: x11.BackTab, mods: shift },
+    Command{ name: "Select the next same word", keys: "Ctrl+D", sym: 'd', mods: ctrl },
+    Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl },
+    Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: x11.Up, mods: alt | shift },
+    Command{ name: "Caret on the line below", keys: "Alt+Shift+Down", sym: x11.Down, mods: alt | shift },
+    Command{ name: "Undo", keys: "Ctrl+Z", sym: 'z', mods: ctrl },
+    Command{ name: "Redo", keys: "Ctrl+Shift+Z", sym: 'Z', mods: ctrl | shift },
+    Command{ name: "Copy", keys: "Ctrl+C", sym: 'c', mods: ctrl },
+    Command{ name: "Cut", keys: "Ctrl+X", sym: 'x', mods: ctrl },
+    Command{ name: "Paste", keys: "Ctrl+V", sym: 'v', mods: ctrl },
+    Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl },
+    Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl },
+    Command{ name: "Save as", keys: "Ctrl+Shift+S", sym: 'S', mods: ctrl | shift },
+    Command{ name: "Save all", keys: "Ctrl+Alt+S", sym: 's', mods: ctrl | alt },
+    Command{ name: "Close the tab", keys: "Ctrl+W", sym: 'w', mods: ctrl },
+    Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl },
+    Command{ name: "Show or hide the sidebar", keys: "Ctrl+B", sym: 'b', mods: ctrl },
+    Command{ name: "Escape", keys: "Escape", sym: x11.Escape },
+    Command{ name: "Quit", keys: "Ctrl+Q", sym: 'q', mods: ctrl },
+}
 let SideWidth = 240.0
 
 // Page is an open text.
@@ -127,6 +179,8 @@ struct View {
     item    i64  // the one chosen
     chosen  bool // with the arrows
     spans   []syntax.Span
+    pairFor [3]i64 // the edit, caret and tab that pair is for
+    pair    [2]i64 // the bracket at the caret and its match
     lineH   f64
     cell    f64 // a character's width
 }
@@ -146,10 +200,15 @@ func (v View) y0() f64 {
 
 // room is the height of the area for the text.
 func (v View) room() f64 {
-    if v.prompt != "" && v.prompt != GoTo {
+    if v.prompt != "" && !v.choosing() {
         return max(v.h - v.y0() - v.lineH - 10.0 - v.panelH(), 1.0)
     }
     return max(v.h - v.y0() - v.panelH(), 1.0)
+}
+
+// choosing reports whether the bar is a list to choose from.
+func (v View) choosing() bool {
+    return v.prompt == GoTo || v.prompt == Commands
 }
 
 // panelH is the height of the panel.
@@ -167,9 +226,15 @@ func (v View) left() f64 {
 
 // place is the text's place at a pixel of the window.
 func (v View) place(x i64, y i64) i64 {
+    let line, col = v.spot(x, y)
+    return v.pages[v.at].ed.At(line, col)
+}
+
+// spot is the line and column at a pixel, there or not.
+func (v View) spot(x i64, y i64) (i64, i64) {
     let line = i64(math.Floor((f64(y) - v.y0() - ui.Pad + v.pages[v.at].top) / v.lineH))
     let col = i64(max(math.Floor((f64(x) - v.left() + v.pages[v.at].over) / v.cell + 0.5), 0.0))
-    return v.pages[v.at].ed.At(line, col)
+    return line, col
 }
 
 // show scrolls until the last caret is in the window.
@@ -221,6 +286,91 @@ func (v mut View) move(dt f64) bool {
     }
     v.pages[v.at].top += left * (1.0 - math.Exp(-dt * 22.0))
     return false
+}
+
+// brackets are the bracket at the caret and the one it matches, -1 and -1 for
+// none. Brackets in strings and comments of Honk match nothing.
+func (v mut View) brackets() (i64, i64) {
+    let head = v.pages[v.at].ed.Sels[0].Head
+    let key = [3]i64{v.pages[v.at].ed.Version, head, v.at}
+    if key != v.pairFor {
+        v.pairFor = key
+        v.pair = [2]i64{-1, -1}
+        for at in [2]i64{head, head - 1} {
+            if v.pair[0] < 0 && at >= 0 {
+                let other = v.mate(at)
+                if other >= 0 {
+                    v.pair = [2]i64{at, other}
+                }
+            }
+        }
+    }
+    return v.pair[0], v.pair[1]
+}
+
+// inert is line i with its strings and comments blanked.
+func (v mut View) inert(i i64) []u8 {
+    let mut b = clone(bytes.TrimRight(v.pages[v.at].ed.Doc.Line(i, 65536), "\r\n"))
+    if !v.pages[v.at].honk || i >= len(v.pages[v.at].states) {
+        return b
+    }
+    truncate(mut v.spans, 0)
+    let _ = syntax.Line(b, v.pages[v.at].states[i], mut v.spans)
+    for s in v.spans {
+        if s.Kind == syntax.Kind.Text || s.Kind == syntax.Kind.Comment {
+            for k in s.From..min(s.To, len(b)) {
+                b[k] = ' '
+            }
+        }
+    }
+    return b
+}
+
+// shortcut: looks at most this many lines away
+let mateLines = 5000
+
+// mate is where the bracket at the byte at is closed or opened, or -1.
+func (v mut View) mate(at i64) i64 {
+    let mut line = v.pages[v.at].ed.Doc.LineOf(at)
+    let mut b = v.inert(line)
+    let mut k = at - v.pages[v.at].ed.Doc.Start(line)
+    if k >= len(b) {
+        return -1
+    }
+    let i = bytes.IndexByte([]u8("([{)]}"), b[k])
+    if i < 0 {
+        return -1
+    }
+    let mine = b[k]
+    let other = []u8(")]}([{")[i]
+    let mut by = 1
+    if i > 2 {
+        by = -1
+    }
+    let mut depth = 0
+    for _ in 0..mateLines {
+        for k >= 0 && k < len(b) {
+            if b[k] == mine {
+                depth++
+            } else if b[k] == other {
+                depth--
+                if depth == 0 {
+                    return v.pages[v.at].ed.Doc.Start(line) + k
+                }
+            }
+            k += by
+        }
+        line += by
+        if line < 0 || line >= v.pages[v.at].ed.Doc.Lines() {
+            return -1
+        }
+        b = v.inert(line)
+        k = 0
+        if by < 0 {
+            k = len(b) - 1
+        }
+    }
+    return -1
 }
 
 // look finds the syntax state of the lines up to last. It stops after some
@@ -334,6 +484,15 @@ func (v mut View) build(u mut ui.Ui) bool {
             u.Box(left + f64(a) * v.cell, math.Floor(f64(line) * v.lineH + shift), f64(b - a) * v.cell, v.lineH, ui.Mark)
         }
     }
+    if len(sels) == 1 {
+        let one, two = v.brackets()
+        for at in [2]i64{one, two} {
+            if at >= from && at < to {
+                let x = left + f64(v.pages[v.at].ed.Column(at)) * v.cell
+                u.Box(math.Floor(x), math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(at)) * v.lineH + shift) + v.lineH - 2.0, v.cell, 2.0, ui.Caret)
+            }
+        }
+    }
     let most = i64((w + v.pages[v.at].over) / v.cell) * 4 + 16 // a character is at most 4 bytes
     for i in first..last {
         let y = f64(i) * v.lineH + shift
@@ -370,7 +529,7 @@ func (v mut View) build(u mut ui.Ui) bool {
     if v.folder {
         v.sidebar(mut u)
     }
-    if v.prompt == GoTo {
+    if v.choosing() {
         v.chooser(mut u)
     } else if v.prompt != "" {
         let mut r = u.Window()
@@ -724,7 +883,7 @@ func (v mut View) chooser(u mut ui.Ui) {
     u.Fill(head, ui.Now)
     u.Field("field", ui.Rect{ X: head.X + ui.Pad, Y: 4.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
     if len(v.found) == 0 {
-        u.Text([]u8("no file"), r.X + ui.Pad, r.Y + 2.0, r.X + w, ui.Faint)
+        u.Text([]u8("nothing"), r.X + ui.Pad, r.Y + 2.0, r.X + w, ui.Faint)
         return
     }
     ui.Follow(v.pick, tall, r.H, mut v.foundAt)
@@ -732,6 +891,17 @@ func (v mut View) chooser(u mut ui.Ui) {
     for i in l.First..l.Last {
         let row = u.Row(l, i, i == v.pick)
         let path = clone(v.found[i])
+        if v.prompt == Commands {
+            let mut keys = ""
+            for c in AllCommands {
+                if c.name == path {
+                    keys = c.keys
+                }
+            }
+            u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
+            u.Text([]u8(keys), row.X + w - ui.Pad - f64(len(keys)) * v.cell, row.Y + 2.0, row.X + w, ui.Faint)
+            continue
+        }
         let name = filepath.Base(path)
         let mut dir = filepath.Dir(path)
         if dir == "." {

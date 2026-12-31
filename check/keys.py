@@ -39,6 +39,7 @@ for a in sys.argv[2:]:
     elif a.startswith('type:'):
         for c in v: key('space' if c == ' ' else 'period' if c == '.' else ('shift+' if c.isupper() else '') + c)
     elif a.startswith('move:'): x, y = map(int, v.split(',')); send(6, 0, 0, x, y)
+    elif a.startswith('shift+menu:'): x, y = map(int, v.split(',')); send(4, 3, 1, x, y)
     elif a.startswith('menu:'): x, y = map(int, v.split(',')); send(4, 3, 0, x, y)
     elif a.startswith('click:'): x, y = map(int, v.split(',')); send(4, 1, 0, x, y)
     elif a.startswith('button:'): send(4, int(v), 0, 600, 300)  # 4 to 7: the wheel

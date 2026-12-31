@@ -91,7 +91,10 @@ struct App {
     watcher  watch.Watcher
     target   string // the file or folder the bar's answer is for
     old      string // the name to rename
-    mx       i64    // the mouse
+    boxing   bool   // a rectangle is dragged, from there
+    boxLine  i64
+    boxCol   i64
+    mx       i64 // the mouse
     my       i64
     still    time.Time // since when
     resting  bool      // the alarm is set that looks whether it rests
@@ -852,6 +855,22 @@ func (a mut App) command(sym i64, shift bool) bool {
             a.bar(GoTo, "")
             a.choose()
         }
+        'P' {
+            let mut names []string
+            for c in AllCommands {
+                append(mut names, c.name)
+            }
+            a.view.files = tree.Names(names)
+            a.bar(Commands, "")
+            a.choose()
+        }
+        'm' {
+            let _, at = a.view.brackets()
+            if at >= 0 {
+                a.view.pages[a.view.at].ed.Select(at, at)
+                a.view.show()
+            }
+        }
         'q' {
             a.close()
         }
@@ -882,6 +901,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     }
     if !ctrl || sym != 'w' {
         a.view.pages[a.view.at].warned = false
+    }
+    if ctrl && sym == 's' && mods & x11.Alt != 0 {
+        if a.saveAll() {
+            a.view.note = "All saved"
+        }
+        return
+    }
+    if mods & x11.Alt != 0 && extend && (sym == x11.Up || sym == x11.Down) {
+        a.view.pages[a.view.at].ed.More(sym == x11.Up)
+        return
     }
     if ctrl && a.command(sym, extend) {
         return
@@ -1054,6 +1083,11 @@ func (a mut App) find(at i64, back bool) {
 
 // choose finds the files that answer the query.
 func (a mut App) choose() {
+    if a.view.prompt == Commands {
+        a.view.found = tree.Match(a.view.files, a.view.field.Text(), len(AllCommands))
+        a.view.pick = 0
+        return
+    }
     a.view.found = tree.Match(a.view.files, a.view.field.Text(), 12)
     a.view.pick = 0
 }
@@ -1070,7 +1104,15 @@ func (a mut App) goTo(sym i64) bool {
             a.view.pick = max(a.view.pick - 1, 0)
         }
         x11.Return, x11.Enter {
-            if n > 0 {
+            if n > 0 && a.view.prompt == Commands {
+                a.view.prompt = ""
+                for c in AllCommands {
+                    if c.name == a.view.found[a.view.pick] {
+                        a.key(c.sym, c.mods, "")
+                        return true
+                    }
+                }
+            } else if n > 0 {
                 a.view.prompt = ""
                 a.open(filepath.Join(a.view.tree.Entries[0].Path, a.view.found[a.view.pick]))
             }
@@ -1087,7 +1129,7 @@ func (a mut App) goTo(sym i64) bool {
 // ask takes a key while the bar asks something, and reports whether it was one
 // for the bar.
 func (a mut App) ask(sym i64, mods i64, typed string) bool {
-    if a.view.prompt == GoTo && a.goTo(sym) {
+    if a.view.choosing() && a.goTo(sym) {
         return true
     }
     let ctrl = mods & x11.Control != 0
@@ -1121,7 +1163,7 @@ func (a mut App) wrote() {
     a.wanted = now
     if a.view.prompt == Find {
         a.find(a.view.pages[a.view.at].ed.Sels[0].From(), false)
-    } else if a.view.prompt == GoTo {
+    } else if a.view.choosing() {
         a.choose()
     }
 }
@@ -1278,17 +1320,9 @@ func (a mut App) run(test bool) {
         return
     }
     // the program on the disk is what runs
-    let at = a.view.at
-    for i in 0..len(a.view.pages) {
-        if a.view.pages[i].file != "" && a.view.pages[i].ed.Changed() {
-            a.view.at = i
-            a.save()
-            if a.view.pages[i].ed.Changed() {
-                return // it says why
-            }
-        }
+    if !a.saveAll() {
+        return // it says why
     }
-    a.view.at = at
     a.stop()
     let here = filepath.Dir(file)
     let mut root = clone(here)
@@ -1320,6 +1354,22 @@ func (a mut App) run(test bool) {
         return
     }
     a.jobs = []run.Job{job}
+}
+
+// saveAll saves the texts that have a file, and shows the first that cannot be.
+func (a mut App) saveAll() bool {
+    let at = a.view.at
+    for i in 0..len(a.view.pages) {
+        if a.view.pages[i].file != "" && a.view.pages[i].ed.Changed() {
+            a.view.at = i
+            a.save()
+            if a.view.pages[i].ed.Changed() {
+                return false
+            }
+        }
+    }
+    a.view.at = at
+    return true
 }
 
 // hasMain reports whether the text is of a program, not of a module it uses.
@@ -1532,7 +1582,7 @@ func (a mut App) press(x i64, y i64, mods i64) {
         }
         return
     }
-    if a.view.prompt == GoTo && hit.Id != "found" && hit.Id != "field" {
+    if a.view.choosing() && hit.Id != "found" && hit.Id != "field" {
         if hit.Row == -2 {
             a.view.prompt = "" // outside of it
         }
@@ -1592,7 +1642,7 @@ func (a mut App) press(x i64, y i64, mods i64) {
 
 // take does what an event asks.
 func (a mut App) take(e x11.Event) {
-    if e is x11.Event.Key(_, _, _) || e is x11.Event.Press(_, _, _) || e is x11.Event.Menu(_, _) || e is x11.Event.Scroll(_, _, _) || e is x11.Event.Slide(_) {
+    if e is x11.Event.Key(_, _, _) || e is x11.Event.Press(_, _, _) || e is x11.Event.Menu(_, _, _) || e is x11.Event.Scroll(_, _, _) || e is x11.Event.Slide(_) {
         a.hovers = false
         truncate(mut a.view.tip.lines, 0)
     }
@@ -1644,10 +1694,17 @@ func (a mut App) take(e x11.Event) {
             a.press(x, y, mods)
             truncate(mut a.view.items, 0)
         }
-        x11.Event.Menu(x, y) {
+        x11.Event.Menu(x, y, mods) {
             a.view.note = ""
             a.view.menu.open = false
             let hit = a.u.At(f64(x), f64(y))
+            if hit.Id == "text" && a.view.prompt == "" && mods & x11.Shift != 0 {
+                a.boxLine, a.boxCol = a.view.spot(x, y)
+                a.boxing = true
+                a.dragging = true
+                a.view.pages[a.view.at].ed.Box(a.boxLine, a.boxCol, a.boxLine, a.boxCol)
+                return
+            }
             if hit.Id == "tree" && a.view.prompt == "" {
                 let e = clone(a.view.tree.Entries[max(hit.Row, 0)]) // under the list: the folder itself
                 a.view.menu = Menu{ open: true, x: f64(x), y: f64(y), path: e.Path, dir: e.Dir, top: hit.Row <= 0 }
@@ -1656,6 +1713,9 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Move(x, y) {
             if !a.dragging {
                 a.moved(x, y)
+            } else if a.boxing {
+                let line, col = a.view.spot(x, y)
+                a.view.pages[a.view.at].ed.Box(a.boxLine, a.boxCol, line, col)
             } else {
                 a.view.pages[a.view.at].ed.Click(a.view.place(x, y), true, false)
                 a.view.show()
@@ -1664,6 +1724,7 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Release {
             a.view.pages[a.view.at].ed.Settle()
             a.dragging = false
+            a.boxing = false
         }
         x11.Event.Paste(b) {
             if a.view.prompt != "" {
@@ -1671,7 +1732,7 @@ func (a mut App) take(e x11.Event) {
                 a.wrote()
                 return
             }
-            a.view.pages[a.view.at].ed.Insert(b)
+            a.view.pages[a.view.at].ed.Paste(b)
             a.view.show()
         }
         else {

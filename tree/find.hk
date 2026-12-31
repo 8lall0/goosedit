@@ -17,8 +17,13 @@ struct File {
 // Files lists the files under dir, their paths from dir on: those git would
 // keep, or without git all but hidden folders and node_modules.
 func Files(dir string) []File {
+    return Names(Paths(dir))
+}
+
+// Names makes any names into what Match looks through.
+func Names(names []string) []File {
     let mut out []File
-    for p in Paths(dir) {
+    for p in names {
         append(mut out, File{ path: p, small: strings.ToLower(p) })
     }
     return out

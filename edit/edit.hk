@@ -301,6 +301,61 @@ func (e mut Editor) join() {
     e.Sels = out
 }
 
+// Box selects a rectangle, from a line and column to another: a piece of each
+// line that reaches it.
+func (e mut Editor) Box(line0 i64, col0 i64, line1 i64, col1 i64) {
+    e.typing = false
+    let mut sels []Sel
+    for l in max(min(line0, line1), 0)..min(max(line0, line1), e.Doc.Lines() - 1) + 1 {
+        if e.Column(e.Doc.End(l)) >= min(col0, col1) {
+            append(mut sels, Sel{ Anchor: e.At(l, col0), Head: e.At(l, col1), want: -1 })
+        }
+    }
+    if len(sels) == 0 {
+        let at = e.At(line1, col1)
+        append(mut sels, Sel{ Anchor: at, Head: at, want: -1 })
+    }
+    e.Sels = sels
+}
+
+// More adds a caret on the line above the first one, or under the last.
+func (e mut Editor) More(up bool) {
+    e.join()
+    let mut s = e.Sels[0]
+    let mut by = -1
+    if !up {
+        s = e.Sels[len(e.Sels) - 1]
+        by = 1
+    }
+    let line = e.Doc.LineOf(s.Head) + by
+    if line < 0 || line >= e.Doc.Lines() {
+        return
+    }
+    let mut want = s.want
+    if want < 0 {
+        want = e.Column(s.Head)
+    }
+    let at = e.At(line, want)
+    append(mut e.Sels, Sel{ Anchor: at, Head: at, want: want })
+    e.typing = false
+}
+
+// Paste is Insert, except that as many lines as there are carets go one to
+// each.
+func (e mut Editor) Paste(b []u8) {
+    let lines = bytes.Split(bytes.TrimSuffix(b, []u8("\n")), []u8("\n"))
+    if len(e.Sels) < 2 || len(lines) != len(e.Sels) {
+        e.Insert(b)
+        return
+    }
+    e.join()
+    let mut changes []change
+    for i, s in e.Sels {
+        append(mut changes, change{ at: s.From(), old: e.Doc.Get(s.From(), s.To()), new: clone(lines[i]) })
+    }
+    e.apply(changes, false)
+}
+
 // Click puts the only caret at the place at, or stretches the last selection
 // to it, or adds a caret.
 func (e mut Editor) Click(at i64, extend bool, add bool) {
