@@ -47,7 +47,7 @@ struct Command {
 let shift = window.Shift
 let ctrl = window.Control
 let alt = window.Alt
-let AllCommands = [64]Command{
+let AllCommands = [68]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
@@ -108,6 +108,10 @@ let AllCommands = [64]Command{
     Command{ name: "Go to definition", keys: "F12", sym: window.F12, menu: 5, line: true },
     Command{ name: "Go back", keys: "Alt+Left", sym: window.Left, mods: alt, menu: 5 },
     Command{ name: "Uses of the name", keys: "Shift+F12", sym: window.F12, mods: shift, menu: 5 },
+    Command{ name: "Bookmark the line, or not", keys: "Ctrl+Shift+B", sym: 'B', mods: ctrl | shift, menu: 5, line: true },
+    Command{ name: "Next bookmark", keys: "F7", sym: window.F7, menu: 5 },
+    Command{ name: "Bookmark before", keys: "Shift+F7", sym: window.F7, mods: shift, menu: 5 },
+    Command{ name: "Remove all bookmarks", keys: "Ctrl+Shift+F7", sym: window.F7, mods: ctrl | shift, menu: 5 },
     Command{ name: "Commands by name", keys: "Ctrl+Shift+P", sym: 'P', mods: ctrl | shift, menu: 6 },
     Command{ name: "Run the program", keys: "F5", sym: window.F5, menu: 6, line: true },
     Command{ name: "Test the folder", keys: "F6", sym: window.F6, menu: 6 },
@@ -782,6 +786,9 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
     u.Clip(area)
     for p in shown {
         if p.First {
+            if v.pages[v.at].ed.Marked(p.Line) {
+                u.Round(ui.Rect{ X: x0 + 4.0, Y: math.Floor(v.down(p.Line) + shift) + 4.0, W: 4.0, H: v.lineH - 8.0 }, 2, u.Look.Caret)
+            }
             let num = str(p.Line + 1)
             u.Text([]u8(num), x0 + ui.Pad + f64(digits - len(num)) * v.cell, v.down(p.Line) + shift, w, v.inkOf(p.Line, u.Look))
         }

@@ -66,9 +66,10 @@ func write(file string, mode os.FileMode, b []u8) error {
 
 // Spot is a place in a file.
 struct Spot {
-    File string `json:"file"`
-    At   i64    `json:"at"`
-    Half i64    `json:"half"`
+    File  string `json:"file"`
+    At    i64    `json:"at"`
+    Half  i64    `json:"half"`
+    Marks []i64  `json:"marks,omitempty"` // the marked lines
 }
 
 // Found is the answer to a search in the folder.
@@ -726,7 +727,7 @@ func (a mut App) closeTab(i i64) {
         return
     }
     if a.view.pages[i].file != "" {
-        append(mut a.closed, Spot{ File: a.view.pages[i].file, At: a.view.pages[i].ed.Sels[0].Head })
+        append(mut a.closed, Spot{ File: a.view.pages[i].file, At: a.view.pages[i].ed.Sels[0].Head, Marks: a.view.pages[i].ed.Marks() })
     }
     a.forget(i)
     a.letGo(i)
@@ -786,7 +787,7 @@ func (a mut App) keep() {
             a.view.pages[i].kept = keep.Name(a.names)
         }
         let sels = clone(a.view.pages[i].ed.Sels)
-        a.keeper[0].Put(a.view.pages[i].kept, was, keep.Kept{ File: a.view.pages[i].file, Disk: a.view.pages[i].disk, At: sels[len(sels) - 1].Head, Text: a.view.pages[i].ed.Doc.Get(0, a.view.pages[i].ed.Doc.Len()) })
+        a.keeper[0].Put(a.view.pages[i].kept, was, keep.Kept{ File: a.view.pages[i].file, Disk: a.view.pages[i].disk, At: sels[len(sels) - 1].Head, Marks: a.view.pages[i].ed.Marks(), Text: a.view.pages[i].ed.Doc.Get(0, a.view.pages[i].ed.Doc.Len()) })
         a.view.pages[i].keptAs = a.view.pages[i].ed.Version
         a.view.pages[i].keptAt = now
     }
@@ -836,7 +837,7 @@ func (a App) opened() string {
             if i == other {
                 s.Other = len(s.Files)
             }
-            append(mut s.Files, Spot{ File: p.file, At: p.ed.Sels[len(p.ed.Sels) - 1].Head, Half: p.half })
+            append(mut s.Files, Spot{ File: p.file, At: p.ed.Sels[len(p.ed.Sels) - 1].Head, Half: p.half, Marks: p.ed.Marks() })
         }
     }
     let b, _ = json.Marshal(s)
@@ -861,6 +862,7 @@ func (a mut App) again(session string) {
         if watch.At(f.File) != 0 {
             a.open(f.File)
             a.goAt(f.At)
+            a.view.pages[a.view.at].ed.SetMarks(f.Marks)
             a.view.pages[a.view.at].half = min(max(f.Half, 0), 1)
         }
     }
@@ -895,6 +897,7 @@ func (a mut App) recover(left []keep.Kept) {
         }
         let at = a.view.at
         a.view.pages[at].ed.Rewrite(k.Text)
+        a.view.pages[at].ed.SetMarks(k.Marks)
         a.view.pages[at].kept = k.Name
         a.view.pages[at].keptAs = -1
         if a.view.pages[at].ed.Changed() {
@@ -1011,6 +1014,9 @@ func (a mut App) command(sym i64, shift bool) bool {
             let last = a.closed[len(a.closed) - 1]
             a.open(last.File)
             a.goAt(last.At)
+            if len(a.view.pages[a.view.at].ed.Marks()) == 0 {
+                a.view.pages[a.view.at].ed.SetMarks(last.Marks)
+            }
             truncate(mut a.closed, len(a.closed) - 1)
         }
         'l' {
@@ -1055,6 +1061,10 @@ func (a mut App) command(sym i64, shift bool) bool {
         }
         'q' {
             a.close()
+        }
+        'B' {
+            a.view.pages[a.view.at].ed.Mark()
+            a.view.pages[a.view.at].keptAs = -1 // kept again, with it
         }
         'b' {
             a.view.folder = !a.view.folder && len(a.view.tree.Entries) > 0
@@ -1339,6 +1349,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                 a.step(1)
             }
             return
+        }
+        window.F7 {
+            if ctrl {
+                a.view.pages[a.view.at].ed.SetMarks([]i64{})
+                a.view.pages[a.view.at].keptAs = -1
+                return
+            }
+            if !a.view.pages[a.view.at].ed.ToMark(extend) {
+                a.view.note = "No bookmarks: Ctrl+Shift+B makes one"
+            }
         }
         window.F8 {
             a.fold(extend, ctrl)

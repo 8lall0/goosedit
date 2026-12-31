@@ -1,0 +1,126 @@
+module edit
+
+import "bytes"
+import "slices"
+
+// Lines marked to come back to. A mark is the place its line starts at.
+
+// Mark marks the carets' lines, or takes their marks away when all have one.
+func (e mut Editor) Mark() {
+    let mut at []i64
+    for s in e.Sels {
+        append(mut at, e.Doc.Start(e.Doc.LineOf(s.Head)))
+    }
+    let marks = clone(e.marks)
+    if slices.ContainsFunc(at, func(m i64) bool { return !slices.Contains(marks, m) }) {
+        append(mut e.marks, at...)
+        slices.Sort(mut e.marks)
+        slices.Compact(mut e.marks)
+    } else {
+        slices.DeleteFunc(mut e.marks, func(m i64) bool { return slices.Contains(at, m) })
+    }
+}
+
+// Marked reports whether line has a mark.
+func (e Editor) Marked(line i64) bool {
+    return len(e.marks) > 0 && slices.Contains(e.marks, e.Doc.Start(line))
+}
+
+// Marks are the marked lines, in order.
+func (e Editor) Marks() []i64 {
+    let mut out []i64
+    for m in e.marks {
+        append(mut out, e.Doc.LineOf(m))
+    }
+    return out
+}
+
+// SetMarks marks lines, those there are, and no others.
+func (e mut Editor) SetMarks(lines []i64) {
+    truncate(mut e.marks, 0)
+    for l in lines {
+        if l >= 0 && l < e.Doc.Lines() {
+            append(mut e.marks, e.Doc.Start(l))
+        }
+    }
+    slices.Sort(mut e.marks)
+    slices.Compact(mut e.marks)
+}
+
+// ToMark puts the caret on the next marked line, or the one before (back),
+// around the ends; it reports whether there is one.
+func (e mut Editor) ToMark(back bool) bool {
+    let n = len(e.marks)
+    if n == 0 {
+        return false
+    }
+    let here = e.Doc.Start(e.Doc.LineOf(e.Sels[len(e.Sels) - 1].Head))
+    let mut to = e.marks[0]
+    if back {
+        to = e.marks[n - 1]
+    }
+    for i in 0..n {
+        if !back && e.marks[i] > here {
+            to = e.marks[i]
+            break
+        }
+        if back && e.marks[n - 1 - i] < here {
+            to = e.marks[n - 1 - i]
+            break
+        }
+    }
+    e.Select(to, to)
+    return true
+}
+
+// remark moves the marks with changes just done, or undone (back). One of a
+// line that is gone is on the line now there.
+func (e mut Editor) remark(changes []change, back bool) {
+    if len(e.marks) == 0 {
+        return
+    }
+    let mut out []i64
+    for m in e.marks {
+        let mut to = m
+        let mut shift = 0 // of the places before the change
+        for c in changes {
+            if back {
+                to += pushed(m, c.at + shift, c.new, c.old)
+                shift += len(c.new) - len(c.old)
+            } else {
+                to += pushed(m, c.at, c.old, c.new)
+            }
+        }
+        append(mut out, e.Doc.Start(e.Doc.LineOf(to)))
+    }
+    slices.Sort(mut out)
+    slices.Compact(mut out)
+    e.marks = out
+}
+
+// pushed is how far the mark at m goes when new takes the place of old at at:
+// to its line's text, or else as many lines in.
+func pushed(m i64, at i64, old []u8, new []u8) i64 {
+    if at + len(old) <= m {
+        return len(new) - len(old)
+    }
+    if at > m {
+        return 0
+    }
+    let n = bytes.Count(old[:m - at], []u8("\n"))
+    let mark = bytes.Split(old, []u8("\n"))[n]
+    let mut to = at // where a line of new starts
+    let mut best = at
+    let mut far = -1 // from line n to the best with the text
+    for i, line in bytes.Split(new, []u8("\n")) {
+        let d = max(i - n, n - i)
+        if len(mark) > 0 && bytes.Equal(line, mark) && (far < 0 || d < far) {
+            best = to
+            far = d
+        } else if far < 0 && i <= n {
+            best = to
+        }
+        to += len(line) + 1
+    }
+    return best - m
+}

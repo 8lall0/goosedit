@@ -210,9 +210,10 @@ func (e mut Editor) Reveal() {
     }
 }
 
-// refold moves the folds with changes just done, or undone (back); one that
+// refold moves the folds, and the marks, with changes just done, or undone (back); one that
 // is changed inside opens.
 func (e mut Editor) refold(changes []change, back bool) {
+    e.remark(changes, back)
     if len(e.folds) == 0 {
         return
     }

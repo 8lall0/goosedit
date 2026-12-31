@@ -46,6 +46,7 @@ let F4 = 0xffc1
 let F5 = 0xffc2
 let ShiftL = 0xffe1 // the first and the last of the keys held with others
 let SuperR = 0xffec
+let F7 = 0xffc4
 let F8 = 0xffc5
 let F9 = 0xffc6
 let F6 = 0xffc3

@@ -41,6 +41,7 @@ struct Editor {
     Doc     text.Doc
     Sels    []Sel  // in order and apart, never none
     folds   []fold // in order and apart
+    marks   []i64  // where the marked lines start, in order
     wide    i64    // the columns of a row, 0: as long as the line
     rows    []i64  // the first row of each line, and how many there are; none when not wrapped
     laid    [3]i64 // what rows were made for

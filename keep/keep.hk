@@ -15,11 +15,12 @@ import "thread"
 
 // Kept is a text that was not saved.
 struct Kept {
-    File string `json:"file"` // "" for one without a file
-    Disk i64    `json:"disk"` // when the file was last changed, as it was known
-    At   i64    `json:"at"`   // the caret
-    Text []u8   `json:"-"`
-    Name string `json:"-"` // of the file that keeps it
+    File  string `json:"file"`            // "" for one without a file
+    Disk  i64    `json:"disk"`            // when the file was last changed, as it was known
+    At    i64    `json:"at"`              // the caret
+    Marks []i64  `json:"marks,omitempty"` // the marked lines
+    Text  []u8   `json:"-"`
+    Name  string `json:"-"` // of the file that keeps it
 }
 
 enum job {

@@ -154,6 +154,16 @@ grep -q 'l.txt","at":0,"half":0.*m.txt","at":0,"half":0.*r.txt","at":0,"half":1'
 start
 keys ctrl+backslash wait:0.2 ctrl+q; wait $Q 2>/dev/null
 grep -q 'r.txt","at":0,"half":0' "$XDG_STATE_HOME/goosedit/session" && echo "ok   and are there again" || { echo "FAIL the halves again: $(cat "$XDG_STATE_HOME/goosedit/session")"; fail=1; }
+printf 'a\nb\nc\nd\ne\n' > "$P/marks.txt"; start "$P" "$P/marks.txt"
+keys ctrl+g type:2 Return ctrl+shift+B ctrl+g type:4 Return ctrl+shift+B ctrl+Home type:0 Return F7 type:B F7 type:D F7 type:- shift+F7 type:+ ctrl+s wait:0.3
+is "marks, gone to and around" "$P/marks.txt" $'0\na\n-Bb\nc\n+Dd\ne'
+ends ctrl+q
+start
+keys F7 F7 type:x F7 type:y ctrl+s wait:0.3
+is "and there again" "$P/marks.txt" $'0\na\ny-Bb\nc\nx+Dd\ne'
+keys ctrl+shift+F7 F7 type:z ctrl+s wait:0.3
+is "until they are taken away" "$P/marks.txt" $'0\na\nyz-Bb\nc\nx+Dd\ne'
+ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"
 keys type:kept wait:1.4; kill -9 $Q; wait $Q 2>/dev/null

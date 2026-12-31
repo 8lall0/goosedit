@@ -1,0 +1,78 @@
+module edit
+
+import "fmt"
+import "testing"
+import "text"
+
+func marks(t mut testing.T, e Editor, what string, want string) {
+    let got = fmt.Sprintf("%v", e.Marks())
+    if got != want {
+        t.Errorf("%v: %v, want %v", what, got, want)
+    }
+}
+
+func (e mut Editor) on(line i64) {
+    let at = e.Doc.Start(line)
+    e.Select(at, at)
+}
+
+func TestMarks(t mut testing.T) {
+    let mut e = New(text.New([]u8("a\nb\nc\nd\ne\n")))
+    e.on(3)
+    e.Mark()
+    e.on(1)
+    e.Mark()
+    marks(mut t, e, "two", "[1 3]")
+    // around
+    let mut seen []i64
+    for back in []bool{false, false, false, true, true} {
+        let _ = e.ToMark(back)
+        append(mut seen, e.Doc.LineOf(e.Sels[0].Head))
+    }
+    if fmt.Sprintf("%v", seen) != "[3 1 3 1 3]" {
+        t.Errorf("went to %v", seen)
+    }
+    // edits before, on and after them
+    e.on(1)
+    e.Insert([]u8("x\ny"))
+    marks(mut t, e, "a line and a half before b", "[2 4]")
+    e.Undo()
+    marks(mut t, e, "undone", "[1 3]")
+    e.Redo()
+    marks(mut t, e, "redone", "[2 4]")
+    e.Undo()
+    e.on(4)
+    e.Insert([]u8("z\n"))
+    marks(mut t, e, "after them", "[1 3]")
+    e.Undo()
+    e.on(3)
+    e.MoveLines(true)
+    marks(mut t, e, "d moved up", "[1 2]")
+    e.MoveLines(false)
+    marks(mut t, e, "and down", "[1 3]")
+    e.Undo()
+    e.Undo()
+    marks(mut t, e, "both undone", "[1 3]")
+    e.on(2)
+    e.MoveLines(true)
+    marks(mut t, e, "c moved over b", "[2 3]")
+    e.Undo()
+    marks(mut t, e, "that undone", "[1 3]")
+    e.Rewrite([]u8("A\nB\nC\nD\nE\n"))
+    marks(mut t, e, "written again", "[1 3]")
+    e.Undo()
+    marks(mut t, e, "and undone", "[1 3]")
+    e.on(1)
+    e.DeleteLines()
+    marks(mut t, e, "b deleted", "[1 2]")
+    e.All()
+    e.Insert([]u8(""))
+    marks(mut t, e, "all deleted", "[0]")
+    e.Mark()
+    marks(mut t, e, "taken away", "[]")
+    if e.ToMark(false) {
+        t.Errorf("went to a mark that is not there")
+    }
+    e.SetMarks([]i64{7, 0, 0, -1})
+    marks(mut t, e, "set", "[0]")
+}
