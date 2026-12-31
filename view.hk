@@ -29,6 +29,8 @@ let RenameAll = "Rename everywhere to: "
 let ToLine = "Go to line: "
 let Replace = "Replace all: "
 let With = "With: "
+let ReplaceIn = "Replace in the folder: "
+let WithIn = "With, in all of them: "
 let GoTo = "Go to file: "
 let Commands = "Do: "
 let OpenAt = "Open: "
@@ -47,7 +49,7 @@ struct Command {
 let shift = window.Shift
 let ctrl = window.Control
 let alt = window.Alt
-let AllCommands = [68]Command{
+let AllCommands = [69]Command{
     Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
     Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
     Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
@@ -88,6 +90,7 @@ let AllCommands = [68]Command{
     Command{ name: "Find", keys: "Ctrl+F", sym: 'f', mods: ctrl, menu: 3 },
     Command{ name: "Replace all", keys: "Ctrl+H", sym: 'h', mods: ctrl, menu: 3 },
     Command{ name: "Find in the folder", keys: "Ctrl+Shift+F", sym: 'F', mods: ctrl | shift, menu: 3, line: true },
+    Command{ name: "Replace in the folder", keys: "Ctrl+Shift+H", sym: 'H', mods: ctrl | shift, menu: 3 },
     Command{ name: "Next place in the list", keys: "F4", sym: window.F4, menu: 3 },
     Command{ name: "Show or hide the sidebar", keys: "Ctrl+B", sym: 'b', mods: ctrl, menu: 4 },
     Command{ name: "Show or hide the small picture", keys: "Ctrl+Shift+M", sym: 'M', mods: ctrl | shift, menu: 4 },
@@ -173,6 +176,7 @@ struct Panel {
     title  string
     rows   []Row
     what   string // that was looked for
+    done   bool   // and all that has it is here
     pick   i64    // the row gone to last, -1 for none
     at     f64    // how far the list is scrolled
     follow bool   // it stays at the end
@@ -307,7 +311,7 @@ func (v View) room() f64 {
 
 // finding reports whether the bar's answer is something to look for.
 func (v View) finding() bool {
-    return v.prompt == Find || v.prompt == FindAll || v.prompt == Replace
+    return v.prompt == Find || v.prompt == FindAll || v.prompt == ReplaceIn || v.prompt == Replace
 }
 
 // choosing reports whether the bar is a list to choose from.

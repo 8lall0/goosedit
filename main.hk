@@ -1401,12 +1401,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     'I' {
                         a.format()
                     }
-                    'F' {
+                    'F', 'H' {
                         if len(a.view.tree.Entries) == 0 {
                             a.view.note = "This needs a folder: Ctrl+O opens one"
                             return
                         }
-                        a.bar(FindAll, a.toFind())
+                        if sym == 'H' {
+                            a.bar(ReplaceIn, a.toFind())
+                        } else {
+                            a.bar(FindAll, a.toFind())
+                        }
                         return
                     }
                     'f' {
@@ -1715,6 +1719,17 @@ func (a mut App) answered(back bool) {
     } else if prompt == FindAll {
         a.query = answer
         a.everywhere(answer)
+    } else if prompt == ReplaceIn {
+        if answer != "" {
+            a.query = answer
+            a.everywhere(answer)
+            if !a.compile(answer) {
+                return
+            }
+            a.bar(WithIn, "")
+        }
+    } else if prompt == WithIn {
+        a.swapped(answer)
     } else if prompt == RenameAll {
         if answer != a.old && !a.asks(a.spot().At, func(line i64, col i64) problems.Change { return problems.Change.Rename(line, col, clone(answer)) }) {
             a.view.note = NoHonk
@@ -1776,6 +1791,47 @@ func (a mut App) everywhere(what string) {
     thread.Spawn(look(dir, open, p, a.finding, a.finds, func() { window.Wake(conn, id) }))
 }
 
+// swapped writes with in place of what was looked for in the folder. The files
+// are open then, with changes to look at and to save.
+func (a mut App) swapped(with string) {
+    if !a.view.panel.done {
+        a.view.note = "Not replaced: the search is not over, or found too much"
+        return
+    }
+    let mut names []string
+    for r in a.view.panel.rows {
+        if !slices.Contains(names, r.file) {
+            append(mut names, clone(r.file))
+        }
+    }
+    let here = clone(a.view.pages[a.view.at].file)
+    let mut n = 0
+    let mut in = 0
+    let mut not = 0 // files that did not open
+    for f in names {
+        a.open(f)
+        if a.view.pages[a.view.at].file != f {
+            not++
+            continue
+        }
+        let k = a.view.pages[a.view.at].ed.Swap(a.view.seek, with)
+        n += k
+        if k > 0 {
+            in++
+        }
+    }
+    for i, p in a.view.pages {
+        if p.file == here {
+            a.view.at = i
+        }
+    }
+    a.view.panel.open = false
+    a.view.note = fmt.Sprintf("%v replaced in %v files: not saved yet, Ctrl+Alt+S saves all", n, in)
+    if not > 0 {
+        a.view.note += fmt.Sprintf("; %v files could not be opened", not)
+    }
+}
+
 // found takes a search's answer, if there is one.
 func (a mut App) found() {
     select {
@@ -1791,6 +1847,7 @@ func (a mut App) found() {
                 title = "The first " + title
             }
             a.view.panel.title = title
+            a.view.panel.done = n < mostHits
             for h in f.hits {
                 append(mut a.view.panel.rows, Row{ place: fmt.Sprintf("%v:%v", h.Path, h.Line + 1), text: []u8(h.Text), file: filepath.Join(f.dir, h.Path), line: h.Line, at: h.At })
             }

@@ -55,6 +55,13 @@ keys ctrl+shift+f type:bee Return wait:0.5 F4 wait:0.2 type:hive ctrl+s wait:0.3
 is "found in the folder" "$P/sub/b.txt" $'Bhive\nc'
 keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,523 up wait:0.2 type:H ctrl+s wait:0.3
 is "a click on what was found" "$P/sub/b.txt" $'BH\nc'
+mkdir "$W/in"; printf 'cat Cat\nacat\n' > "$W/in/1.txt"; printf 'no\n' > "$W/in/2.txt"; printf 'the cat\n' > "$W/in/3.txt"; cp -r "$W/in" "$P/sub/in"
+keys Escape ctrl+shift+H type:cat Return wait:0.5 type:dog Return wait:0.2
+is "replaced in the folder, not saved yet" "$P/sub/in/3.txt" 'the cat'
+keys ctrl+alt+s wait:0.4
+is "and saved" "$P/sub/in/3.txt" 'the dog'
+is "all of them" "$P/sub/in/1.txt" $'dog dog\nadog'
+rm -r "$P/sub/in"; keys ctrl+w ctrl+w wait:0.3
 # the sidebar now: the folder, sub, b.txt, a.txt; the menu's rows are 28 high
 keys menu:60,70 wait:0.1 click:80,84 up type:new.txt Return wait:0.3 type:n ctrl+s wait:0.3
 is "a new file" "$P/sub/new.txt" n
