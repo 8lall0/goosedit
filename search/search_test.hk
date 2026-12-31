@@ -1,0 +1,36 @@
+module search
+
+import "fmt"
+import "os"
+import "path/filepath"
+import "strings"
+import "testing"
+
+func TestIn(t mut testing.T) {
+    let dir = t.TempDir()
+    let texts = []string{"a", "one\n  two two\n\nthree two", "bin", "two\0", "open", "two on disk", "gone", ""}
+    let mut files []string
+    for let mut i = 0; i < len(texts); i += 2 {
+        append(mut files, texts[i])
+        if texts[i] != "gone" {
+            let _ = os.WriteFile(filepath.Join(dir, texts[i]), []u8(texts[i + 1]))
+        }
+    }
+    let mut open map[string][]u8
+    open.set("open", []u8("é two edited"))
+    let mut got = ""
+    for h in In(dir, files, open, []u8("two"), 10) {
+        got += fmt.Sprintf("%v:%v:%v %v|", h.Path, h.Line, h.At, h.Text)
+    }
+    if got != "a:1:2 two two|a:3:6 three two|open:0:3 é two edited|" {
+        t.Errorf("%v", got)
+    }
+    if len(In(dir, files, open, []u8("two"), 2)) != 2 || len(In(dir, files, open, []u8(""), 2)) != 0 {
+        t.Errorf("most")
+    }
+    let mut out []Hit
+    Lines("x", []u8(strings.Repeat("é", 500) + "two" + strings.Repeat("ü", 500)), []u8("two"), 5, mut out)
+    if len(out) != 1 || out[0].At != 1000 || !strings.Contains(out[0].Text, "two") || len(out[0].Text) > 210 {
+        t.Errorf("%v", out)
+    }
+}

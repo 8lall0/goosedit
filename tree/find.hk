@@ -17,16 +17,21 @@ struct File {
 // Files lists the files under dir, their paths from dir on: those git would
 // keep, or without git all but hidden folders and node_modules.
 func Files(dir string) []File {
+    let mut out []File
+    for p in Paths(dir) {
+        append(mut out, File{ path: p, small: strings.ToLower(p) })
+    }
+    return out
+}
+
+// Paths are the paths of Files, in order.
+func Paths(dir string) []string {
     let mut paths = kept(dir)
     if len(paths) == 0 {
         paths = walk(dir)
     }
     slices.Sort(mut paths)
-    let mut out []File
-    for p in paths {
-        append(mut out, File{ path: p, small: strings.ToLower(p) })
-    }
-    return out
+    return paths
 }
 
 // kept asks git: none when dir is not in a repository, or there is no git.

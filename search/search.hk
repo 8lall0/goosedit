@@ -1,0 +1,86 @@
+// Package search finds a text in a folder's files.
+module search
+
+import "bytes"
+import "os"
+import "path/filepath"
+
+// Hit is a line that has the text.
+struct Hit {
+    Path string // from the folder on
+    Line i64    // from 0
+    At   i64    // the byte in the line
+    Text string // the line, or the part of it around the text
+}
+
+let biggest = 10 << 20
+let around = 200
+
+// Lines appends the hits in b, the text of path, until out has most.
+func Lines(path string, b []u8, what []u8, most i64, out mut []Hit) {
+    let mut line = 0
+    let mut start = 0 // of the line
+    let mut from = 0
+    for from < len(b) && len(out) < most {
+        let k = bytes.Index(b[from:], what)
+        if k < 0 {
+            return
+        }
+        let at = from + k
+        for i in from..at {
+            if b[i] == '\n' {
+                line++
+                start = i + 1
+            }
+        }
+        let mut end = at
+        for end < len(b) && b[end] != '\n' {
+            end++
+        }
+        // a long line is cut, between characters
+        let mut first = max(start, at - around / 2)
+        for first > start && b[first] & 0xc0 == 0x80 {
+            first--
+        }
+        let mut last = min(end, first + around)
+        for last < end && b[last] & 0xc0 == 0x80 {
+            last++
+        }
+        let text, err = string(bytes.TrimSpace(b[first:last]))
+        if err == error.No {
+            append(mut out, Hit{ Path: path, Line: line, At: at - start, Text: text })
+        }
+        from = end
+    }
+}
+
+// In looks through the files of dir, one hit for a line, most in all; open
+// holds the texts of those being edited. Files that are not text, or over 10
+// MB, are left out.
+func In(dir string, files []string, open map[string][]u8, what []u8, most i64) []Hit {
+    let mut out []Hit
+    if len(what) == 0 {
+        return out
+    }
+    for f in files {
+        if len(out) >= most {
+            break
+        }
+        if open.has(f) {
+            let b, _ = open.getClone(f)
+            Lines(f, b, what, most, mut out)
+            continue
+        }
+        let name = filepath.Join(dir, f)
+        let info, serr = os.Stat(name)
+        if serr != error.No || !info.Mode().IsRegular() || info.Size() > biggest {
+            continue
+        }
+        let b, err = os.ReadFile(name)
+        if err != error.No || bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {
+            continue
+        }
+        Lines(f, b, what, most, mut out)
+    }
+    return out
+}

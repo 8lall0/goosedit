@@ -12,6 +12,7 @@ import "os/signal"
 import "path/filepath"
 import "keep"
 import "problems"
+import "search"
 import "slices"
 import "strconv"
 import "strings"
@@ -48,6 +49,20 @@ struct Spot {
     At   i64    `json:"at"`
 }
 
+// Found is the answer to a search in the folder.
+struct Found {
+    number i64
+    hits   []search.Hit
+}
+
+let mostHits = 1000
+
+func look(dir string, open own map[string][]u8, what string, number i64, to chan Found, wake own func()) {
+    let hits = search.In(dir, tree.Paths(dir), open, []u8(what), mostHits)
+    send(to, Found{ number: number, hits: hits })
+    wake()
+}
+
 // App is the editor and its window.
 struct App {
     view     View
@@ -67,6 +82,8 @@ struct App {
     pressed  time.Time     // when the button last went down, and where
     px       i64
     py       i64
+    finds    chan Found      // the answers to searches in the folder
+    finding  i64             // the number of the last one asked for
     been     []Spot          // where definitions were asked for
     honk     []problems.Honk // the running honk lsp, if it runs
     asked    bool            // it was started, or could not be
@@ -727,7 +744,18 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             a.view.pages[a.view.at].ed.Indent(true)
         }
         x11.Escape {
+            if a.view.panel.open && len(a.view.pages[a.view.at].ed.Sels) == 1 {
+                a.view.panel.open = false
+            }
             a.view.pages[a.view.at].ed.Single()
+        }
+        x11.F4 {
+            if extend {
+                a.goHit(a.view.panel.pick - 1)
+            } else {
+                a.goHit(a.view.panel.pick + 1)
+            }
+            return
         }
         x11.F3 {
             a.bar(Find, clone(a.query))
@@ -754,14 +782,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     'I' {
                         a.format()
                     }
-                    'f' {
-                        let mut start = clone(a.query)
-                        let b = a.view.pages[a.view.at].ed.Selected()
-                        let s, serr = string(b)
-                        if len(b) > 0 && len(b) < 200 && serr == error.No && !strings.Contains(s, "\n") {
-                            start = s
+                    'F' {
+                        if len(a.view.tree.Entries) == 0 {
+                            a.view.note = "This needs a folder: goosedit FOLDER"
+                            return
                         }
-                        a.bar(Find, start)
+                        a.bar(FindAll, a.toFind())
+                        return
+                    }
+                    'f' {
+                        a.bar(Find, a.toFind())
                         return
                     }
                     'c', 'x' {
@@ -906,6 +936,9 @@ func (a mut App) answered(back bool) {
     a.view.prompt = ""
     if prompt == ToLine {
         a.line(answer)
+    } else if prompt == FindAll {
+        a.query = answer
+        a.everywhere(answer)
     } else if prompt == Replace {
         if answer != "" {
             a.what = answer
@@ -918,6 +951,74 @@ func (a mut App) answered(back bool) {
     } else {
         a.saveAs(answer)
     }
+}
+
+// toFind is what a search starts with: what is selected in one line, or what
+// was looked for last.
+func (a App) toFind() string {
+    let b = a.view.pages[a.view.at].ed.Selected()
+    let s, err = string(b)
+    if len(b) > 0 && len(b) < 200 && err == error.No && !strings.Contains(s, "\n") {
+        return s
+    }
+    return clone(a.query)
+}
+
+// everywhere looks for what in the folder's files; the texts being edited are
+// taken as they are here.
+func (a mut App) everywhere(what string) {
+    if what == "" {
+        return
+    }
+    let dir = clone(a.view.tree.Entries[0].Path)
+    let mut open map[string][]u8
+    for p in a.view.pages {
+        if p.ed.Changed() && strings.HasPrefix(p.file, dir + "/") {
+            open.set(clone(p.file[len(dir) + 1:]), p.ed.Doc.Get(0, p.ed.Doc.Len()))
+        }
+    }
+    a.finding++
+    a.view.panel = Panel{ open: true, title: "Looking for " + what + "...", what: what, pick: -1 }
+    a.view.show()
+    let conn, id = a.u.Win.Handles()
+    thread.Spawn(look(dir, open, what, a.finding, a.finds, func() { x11.Wake(conn, u32(id)) }))
+}
+
+// found takes a search's answer, if there is one.
+func (a mut App) found() {
+    select {
+        let f, _ = recv(a.finds) {
+            if f.number != a.finding {
+                return // of an earlier search
+            }
+            let n = len(f.hits)
+            let mut title = fmt.Sprintf("%v lines with %v   (F4 the next, Escape closes)", n, a.view.panel.what)
+            if n == 0 {
+                title = "Nothing with " + a.view.panel.what
+            } else if n == mostHits {
+                title = "The first " + title
+            }
+            a.view.panel.title = title
+            a.view.panel.hits = clone(f.hits)
+        }
+        else {
+        }
+    }
+}
+
+// goHit goes to the ith hit.
+func (a mut App) goHit(i i64) {
+    if i < 0 || i >= len(a.view.panel.hits) || len(a.view.tree.Entries) == 0 {
+        return
+    }
+    a.view.panel.pick = i
+    ui.Follow(i, a.view.lineH, max(a.view.panelH() - a.view.lineH - 4.0, a.view.lineH), mut a.view.panel.at)
+    let hit = clone(a.view.panel.hits[i])
+    a.open(filepath.Join(a.view.tree.Entries[0].Path, hit.Path))
+    let at = a.view.pages[a.view.at].ed.Doc.Start(hit.Line) + hit.At
+    let len0 = a.view.pages[a.view.at].ed.Doc.Len()
+    a.view.pages[a.view.at].ed.Select(min(at, len0), min(at + len(a.view.panel.what), len0))
+    a.view.show()
 }
 
 // entry opens a file of the sidebar, or opens or closes a folder.
@@ -963,6 +1064,10 @@ func (a mut App) press(x i64, y i64, mods i64) {
             }
             return
         }
+        "hit" {
+            a.goHit(hit.Row)
+            return
+        }
         "offer" {
             a.accept(hit.Row)
             return
@@ -1004,6 +1109,9 @@ func (a mut App) take(e x11.Event) {
         x11.Event.Scroll(d, x, y) {
             let by = f64(d) * a.view.lineH * 3.0
             match a.u.At(f64(x), f64(y)).Id {
+                "hit" {
+                    a.view.panel.at += by
+                }
                 "tree" {
                     a.view.side += by
                 }
@@ -1073,7 +1181,7 @@ func main() error {
     let u, ?uerr = ui.Open(title, 1100, 760, os.Getenv("GOOSEDIT_CHECK") != "")
     let conn, id = u.Win.Handles()
     let view = View{ pages: []Page{blank()}, w: u.W, h: u.H, lineH: u.LineH, cell: u.Cell }
-    let mut a = App{ view: view, u: u, title: title }
+    let mut a = App{ finds: make(chan Found, 16), view: view, u: u, title: title }
     for name in args[1:] {
         let info, serr = os.Stat(name)
         if serr == error.No && info.IsDir() {
@@ -1129,6 +1237,7 @@ func main() error {
         if frames > 0 {
             a.tell()
         }
+        a.found()
         let at = a.view.at
         if trip > 0 {
             a.view.pages[at].goal += a.view.lineH * 7.0

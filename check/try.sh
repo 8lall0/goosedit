@@ -34,6 +34,10 @@ keys ctrl+p wait:0.2 click:600,45 up wait:0.2 ctrl+End type:p ctrl+s wait:0.3
 is "a click in Ctrl+P's list" "$P/a.txt" $'X two\n3\ntabp'
 keys ctrl+g type:1 Return End click:290,58 drag:330,82 up ctrl+x ctrl+s wait:0.3
 [ "$(wc -l < "$P/a.txt")" = 1 ] && echo "ok   dragging selects" || { echo "FAIL dragging selects: $(cat "$P/a.txt")"; fail=1; }
+keys ctrl+shift+f type:bee Return wait:0.5 F4 wait:0.2 type:hive ctrl+s wait:0.3
+is "found in the folder" "$P/sub/b.txt" $'Bhive\nc'
+keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,540 up wait:0.2 type:H ctrl+s wait:0.3
+is "a click on what was found" "$P/sub/b.txt" $'BH\nc'
 ends ctrl+q
 
 printf 'sun\n' > "$P/a.txt"; start "$P/a.txt"

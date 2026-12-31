@@ -3,9 +3,11 @@ module main
 
 import "bytes"
 import "edit"
+import "fmt"
 import "math"
 import "path/filepath"
 import "problems"
+import "search"
 import "strings"
 import "time"
 import "syntax"
@@ -24,6 +26,7 @@ let Call u32 = 0xff8fd4ec
 let Wrong u32 = 0xff6a6af0
 
 let Find = "Find: "
+let FindAll = "Find in the folder: "
 let ToLine = "Go to line: "
 let Replace = "Replace all: "
 let With = "With: "
@@ -56,6 +59,16 @@ func (p Page) title() string {
     return filepath.Base(p.file)
 }
 
+// Panel is the list under the text: where something was found.
+struct Panel {
+    open  bool
+    title string
+    hits  []search.Hit
+    what  string // that was looked for
+    pick  i64    // the hit gone to last, -1 for none
+    at    f64    // how far the list is scrolled
+}
+
 // View is what the window shows of a text.
 struct View {
     pages   []Page // the open texts, never none
@@ -65,9 +78,10 @@ struct View {
     side    f64  // how far the sidebar is scrolled
     w       f64  // the window's size
     h       f64
-    note    string          // told at the bottom until the next key
-    prompt  string          // what the bar asks: "Find: ", "Save as: "; "" when it is not open
-    field   ui.Field        // the answer
+    note    string   // told at the bottom until the next key
+    prompt  string   // what the bar asks: "Find: ", "Save as: "; "" when it is not open
+    field   ui.Field // the answer
+    panel   Panel
     lost    bool            // what is looked for is nowhere
     files   []tree.File     // what Ctrl+P chooses from
     found   []string        // those that answer the query
@@ -98,9 +112,17 @@ func (v View) y0() f64 {
 // room is the height of the area for the text.
 func (v View) room() f64 {
     if v.prompt != "" && v.prompt != GoTo {
-        return max(v.h - v.y0() - v.lineH - 10.0, 1.0)
+        return max(v.h - v.y0() - v.lineH - 10.0 - v.panelH(), 1.0)
     }
-    return max(v.h - v.y0(), 1.0)
+    return max(v.h - v.y0() - v.panelH(), 1.0)
+}
+
+// panelH is the height of the panel.
+func (v View) panelH() f64 {
+    if !v.panel.open {
+        return 0.0
+    }
+    return math.Floor((v.h - v.y0()) * 0.35)
 }
 
 // left is where the text starts, after the line numbers.
@@ -305,6 +327,9 @@ func (v mut View) build(u mut ui.Ui) bool {
     u.Unclip()
     if v.prompt == "" {
         v.offer(left, shift, mut u)
+    }
+    if v.panel.open {
+        v.hits(ui.Rect{ X: x0, Y: v.y0() + h, W: w - x0, H: v.panelH() }, mut u)
     }
     v.tabs(mut u)
     if v.folder {
@@ -547,6 +572,25 @@ func (v mut View) sidebar(u mut ui.Ui) {
             }
         }
         u.Text([]u8(name), ui.Pad + f64(e.Depth) * v.cell * 1.5, row.Y, row.W - v.cell * 1.5, ink)
+    }
+    u.EndList(l)
+}
+
+// hits draws the panel: "hit".
+func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
+    let mut r = all
+    u.Fill(r, ui.Side)
+    u.Area("panel", -1, r)
+    let head = r.Top(v.lineH + 4.0)
+    u.Fill(head, ui.Now)
+    u.Text([]u8(v.panel.title), head.X + ui.Pad, head.Y + 2.0, head.X + head.W - ui.Pad, ui.Ink)
+    let l = u.List("hit", r, len(v.panel.hits), v.lineH, mut v.panel.at)
+    for i in l.First..l.Last {
+        let row = u.Row(l, i, i == v.panel.pick)
+        let hit = clone(v.panel.hits[i])
+        let place = []u8(fmt.Sprintf("%v:%v", hit.Path, hit.Line + 1))
+        u.Text(place, row.X + ui.Pad, row.Y, row.X + row.W, Type)
+        u.Text([]u8(hit.Text), row.X + ui.Pad + f64(edit.Width(place) + 2) * v.cell, row.Y, row.X + row.W, ui.Ink)
     }
     u.EndList(l)
 }
