@@ -16,11 +16,11 @@ ends() { keys "$@" wait:0.4; if kill -0 $Q 2>/dev/null; then echo "FAIL $1: stil
 printf 'one two\nthree\n' > "$P/a.txt"; printf 'bee\n' > "$P/sub/b.txt"
 start "$P"
 # rows of 24 pixels from 6 on: the folder, sub, a.txt
-keys click:60,65 up wait:0.3 click:300,58 up click:300,58 up type:X ctrl+s wait:0.3
+keys click:60,95 up wait:0.3 click:300,88 up click:300,88 up type:X ctrl+s wait:0.3
 is "double click selects a word" "$P/a.txt" $'X two\nthree'
-keys click:60,40 up wait:0.2 click:60,65 up wait:0.3 ctrl+End type:c ctrl+s wait:0.3
+keys click:60,70 up wait:0.2 click:60,95 up wait:0.3 ctrl+End type:c ctrl+s wait:0.3
 is "a folder opens in the sidebar, and a file in it" "$P/sub/b.txt" $'bee\nc'
-keys click:280,15 up ctrl+End type:tab ctrl+s wait:0.3
+keys click:280,45 up ctrl+End type:tab ctrl+s wait:0.3
 is "a click on a tab" "$P/a.txt" $'X two\nthree\ntab'
 keys ctrl+f type:three wait:0.1 ctrl+Left type:z BackSpace Escape type:3 ctrl+s wait:0.3
 is "find, its field edited, and the match replaced" "$P/a.txt" $'X two\n3\ntab'
@@ -30,26 +30,33 @@ keys ctrl+z ctrl+s wait:0.3
 is "undone as one step" "$P/a.txt" $'X two\n3\ntab'
 keys ctrl+p type:b wait:0.2 Return ctrl+Home type:B ctrl+s wait:0.3
 is "Ctrl+P" "$P/sub/b.txt" $'Bbee\nc'
-keys ctrl+p wait:0.2 click:600,45 up wait:0.2 ctrl+End type:p ctrl+s wait:0.3
+keys ctrl+p wait:0.2 click:600,75 up wait:0.2 ctrl+End type:p ctrl+s wait:0.3
 is "a click in Ctrl+P's list" "$P/a.txt" $'X two\n3\ntabp'
-keys ctrl+g type:1 Return End click:290,58 drag:330,82 up ctrl+x ctrl+s wait:0.3
+keys ctrl+g type:1 Return End click:290,88 drag:330,112 up ctrl+x ctrl+s wait:0.3
 [ "$(wc -l < "$P/a.txt")" = 1 ] && echo "ok   dragging selects" || { echo "FAIL dragging selects: $(cat "$P/a.txt")"; fail=1; }
 keys ctrl+shift+f type:bee Return wait:0.5 F4 wait:0.2 type:hive ctrl+s wait:0.3
 is "found in the folder" "$P/sub/b.txt" $'Bhive\nc'
-keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,540 up wait:0.2 type:H ctrl+s wait:0.3
+keys Escape ctrl+shift+f type:hive Return wait:0.5 click:400,557 up wait:0.2 type:H ctrl+s wait:0.3
 is "a click on what was found" "$P/sub/b.txt" $'BH\nc'
 # the sidebar now: the folder, sub, b.txt, a.txt; the menu's rows are 28 high
-keys menu:60,40 wait:0.1 click:80,54 up type:new.txt Return wait:0.3 type:n ctrl+s wait:0.3
+keys menu:60,70 wait:0.1 click:80,84 up type:new.txt Return wait:0.3 type:n ctrl+s wait:0.3
 is "a new file" "$P/sub/new.txt" n
-keys menu:60,90 wait:0.1 click:80,160 up type:old.txt Return wait:0.3 type:o ctrl+s wait:0.3
+keys menu:60,120 wait:0.1 click:80,190 up type:old.txt Return wait:0.3 type:o ctrl+s wait:0.3
 is "renamed, and its tab with it" "$P/sub/old.txt" no
 [ -e "$P/sub/new.txt" ] && { echo "FAIL the old name is left"; fail=1; }
 printf 'other' > "$P/sub/old.txt"; sleep 1.3; keys ctrl+End type:s ctrl+s wait:0.3
 is "changed by another program" "$P/sub/old.txt" others
-keys menu:60,90 wait:0.1 click:80,188 up wait:0.3
+keys menu:60,120 wait:0.1 click:80,218 up wait:0.3
 is "in the trash" "$W/data/Trash/files/old.txt" others
-mkdir "$P/aa"; sleep 1.3; keys menu:60,40 wait:0.1 click:80,82 up type:in Return wait:0.3
+mkdir "$P/aa"; sleep 1.3; keys menu:60,70 wait:0.1 click:80,112 up type:in Return wait:0.3
 [ -d "$P/aa/in" ] && echo "ok   a folder of another program, and a new one in it" || { echo "FAIL a new folder"; fail=1; }
+# the menus: Edit's first row is Undo, File's third Save
+keys ctrl+p type:b wait:0.2 Return ctrl+End type:menu click:20,15 up move:80,15 wait:0.2 click:80,48 up type:M alt+f Down Down Return wait:0.3
+is "menus: with the mouse, and with keys" "$P/sub/b.txt" $'BH\ncM'
+keys ctrl+o BackSpace BackSpace BackSpace BackSpace type:a.t wait:0.2 Return ctrl+Home type:O ctrl+s wait:0.3
+is "Ctrl+O opens a file" "$P/a.txt" $'OX\ntabp'
+keys ctrl+o type:su Return wait:0.1 Return wait:0.2 ctrl+p type:b Return ctrl+Home type:Q ctrl+s wait:0.3
+is "and a folder" "$P/sub/b.txt" $'QBH\ncM'
 ends ctrl+q
 
 printf 'ab{c\ncd(e)\n}ef\n' > "$P/a.txt"; start "$P/a.txt"
@@ -60,7 +67,7 @@ is "commands by name" "$P/a.txt" k
 ends ctrl+q
 
 printf 'left\n' > "$P/a.txt"; printf 'right\n' > "$P/b.txt"; start "$P/a.txt" "$P/b.txt"
-keys ctrl+backslash wait:0.1 type:1 click:100,60 up type:2 click:700,60 up type:3 ctrl+alt+s wait:0.3
+keys ctrl+backslash wait:0.1 type:1 click:100,90 up type:2 click:700,90 up type:3 ctrl+alt+s wait:0.3
 is "the left half" "$P/a.txt" $'left2'
 is "the right half" "$P/b.txt" $'1right3'
 keys ctrl+w type:4 ctrl+s wait:0.3

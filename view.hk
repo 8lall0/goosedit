@@ -35,6 +35,7 @@ let Replace = "Replace all: "
 let With = "With: "
 let GoTo = "Go to file: "
 let Commands = "Do: "
+let OpenAt = "Open: "
 
 // Command is something a key does.
 struct Command {
@@ -42,51 +43,62 @@ struct Command {
     keys string
     sym  i64
     mods i64
+    menu i64  // the one of Menus it is in
+    line bool // a line goes over it there
 }
 
 let shift = x11.Shift
 let ctrl = x11.Control
 let alt = x11.Alt
-let AllCommands = [38]Command{
-    Command{ name: "Go to file", keys: "Ctrl+P", sym: 'p', mods: ctrl },
-    Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl },
-    Command{ name: "Go to definition", keys: "F12", sym: x11.F12 },
-    Command{ name: "Go back", keys: "Alt+Left", sym: x11.Left, mods: alt },
-    Command{ name: "Go to matching bracket", keys: "Ctrl+M", sym: 'm', mods: ctrl },
-    Command{ name: "Find", keys: "Ctrl+F", sym: 'f', mods: ctrl },
-    Command{ name: "Find in the folder", keys: "Ctrl+Shift+F", sym: 'F', mods: ctrl | shift },
-    Command{ name: "Replace all", keys: "Ctrl+H", sym: 'h', mods: ctrl },
-    Command{ name: "Next place in the list", keys: "F4", sym: x11.F4 },
-    Command{ name: "Uses of the name", keys: "Shift+F12", sym: x11.F12, mods: shift },
-    Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2 },
-    Command{ name: "Run the program", keys: "F5", sym: x11.F5 },
-    Command{ name: "Stop the program", keys: "Shift+F5", sym: x11.F5, mods: shift },
-    Command{ name: "Test the folder", keys: "F6", sym: x11.F6 },
-    Command{ name: "Format", keys: "Ctrl+Shift+I", sym: 'I', mods: ctrl | shift },
-    Command{ name: "Comment", keys: "Ctrl+/", sym: '/', mods: ctrl },
-    Command{ name: "Indent", keys: "Tab", sym: x11.TabKey },
-    Command{ name: "Indent less", keys: "Shift+Tab", sym: x11.BackTab, mods: shift },
-    Command{ name: "Select the next same word", keys: "Ctrl+D", sym: 'd', mods: ctrl },
-    Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl },
-    Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: x11.Up, mods: alt | shift },
-    Command{ name: "Caret on the line below", keys: "Alt+Shift+Down", sym: x11.Down, mods: alt | shift },
-    Command{ name: "Undo", keys: "Ctrl+Z", sym: 'z', mods: ctrl },
-    Command{ name: "Redo", keys: "Ctrl+Shift+Z", sym: 'Z', mods: ctrl | shift },
-    Command{ name: "Copy", keys: "Ctrl+C", sym: 'c', mods: ctrl },
-    Command{ name: "Cut", keys: "Ctrl+X", sym: 'x', mods: ctrl },
-    Command{ name: "Paste", keys: "Ctrl+V", sym: 'v', mods: ctrl },
-    Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl },
-    Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl },
-    Command{ name: "Save as", keys: "Ctrl+Shift+S", sym: 'S', mods: ctrl | shift },
-    Command{ name: "Save all", keys: "Ctrl+Alt+S", sym: 's', mods: ctrl | alt },
-    Command{ name: "Close the tab", keys: "Ctrl+W", sym: 'w', mods: ctrl },
-    Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl },
-    Command{ name: "Show or hide the sidebar", keys: "Ctrl+B", sym: 'b', mods: ctrl },
-    Command{ name: "Move the tab to the other half", keys: "Ctrl+\\", sym: '\\', mods: ctrl },
-    Command{ name: "Show or hide the small picture", keys: "Ctrl+Shift+M", sym: 'M', mods: ctrl | shift },
-    Command{ name: "Escape", keys: "Escape", sym: x11.Escape },
-    Command{ name: "Quit", keys: "Ctrl+Q", sym: 'q', mods: ctrl },
+let AllCommands = [40]Command{
+    Command{ name: "New text", keys: "Ctrl+N", sym: 'n', mods: ctrl, menu: 0 },
+    Command{ name: "Open", keys: "Ctrl+O", sym: 'o', mods: ctrl, menu: 0, line: true },
+    Command{ name: "Save", keys: "Ctrl+S", sym: 's', mods: ctrl, menu: 0 },
+    Command{ name: "Save as", keys: "Ctrl+Shift+S", sym: 'S', mods: ctrl | shift, menu: 0 },
+    Command{ name: "Save all", keys: "Ctrl+Alt+S", sym: 's', mods: ctrl | alt, menu: 0 },
+    Command{ name: "Close the tab", keys: "Ctrl+W", sym: 'w', mods: ctrl, menu: 0, line: true },
+    Command{ name: "Quit", keys: "Ctrl+Q", sym: 'q', mods: ctrl, menu: 0, line: true },
+    Command{ name: "Undo", keys: "Ctrl+Z", sym: 'z', mods: ctrl, menu: 1 },
+    Command{ name: "Redo", keys: "Ctrl+Shift+Z", sym: 'Z', mods: ctrl | shift, menu: 1 },
+    Command{ name: "Cut", keys: "Ctrl+X", sym: 'x', mods: ctrl, menu: 1, line: true },
+    Command{ name: "Copy", keys: "Ctrl+C", sym: 'c', mods: ctrl, menu: 1 },
+    Command{ name: "Paste", keys: "Ctrl+V", sym: 'v', mods: ctrl, menu: 1 },
+    Command{ name: "Indent", keys: "Tab", sym: x11.TabKey, menu: 1, line: true },
+    Command{ name: "Indent less", keys: "Shift+Tab", sym: x11.BackTab, mods: shift, menu: 1 },
+    Command{ name: "Comment", keys: "Ctrl+/", sym: '/', mods: ctrl, menu: 1 },
+    Command{ name: "Format", keys: "Ctrl+Shift+I", sym: 'I', mods: ctrl | shift, menu: 1, line: true },
+    Command{ name: "Rename everywhere", keys: "F2", sym: x11.F2, menu: 1 },
+    Command{ name: "Select all", keys: "Ctrl+A", sym: 'a', mods: ctrl, menu: 2 },
+    Command{ name: "Select the next same word", keys: "Ctrl+D", sym: 'd', mods: ctrl, menu: 2 },
+    Command{ name: "Caret on the line above", keys: "Alt+Shift+Up", sym: x11.Up, mods: alt | shift, menu: 2, line: true },
+    Command{ name: "Caret on the line below", keys: "Alt+Shift+Down", sym: x11.Down, mods: alt | shift, menu: 2 },
+    Command{ name: "Escape", keys: "Escape", sym: x11.Escape, menu: 2, line: true },
+    Command{ name: "Find", keys: "Ctrl+F", sym: 'f', mods: ctrl, menu: 3 },
+    Command{ name: "Replace all", keys: "Ctrl+H", sym: 'h', mods: ctrl, menu: 3 },
+    Command{ name: "Find in the folder", keys: "Ctrl+Shift+F", sym: 'F', mods: ctrl | shift, menu: 3, line: true },
+    Command{ name: "Next place in the list", keys: "F4", sym: x11.F4, menu: 3 },
+    Command{ name: "Show or hide the sidebar", keys: "Ctrl+B", sym: 'b', mods: ctrl, menu: 4 },
+    Command{ name: "Show or hide the small picture", keys: "Ctrl+Shift+M", sym: 'M', mods: ctrl | shift, menu: 4 },
+    Command{ name: "Move the tab to the other half", keys: "Ctrl+\\", sym: '\\', mods: ctrl, menu: 4, line: true },
+    Command{ name: "Next tab", keys: "Ctrl+Tab", sym: x11.TabKey, mods: ctrl, menu: 4 },
+    Command{ name: "Go to file", keys: "Ctrl+P", sym: 'p', mods: ctrl, menu: 5 },
+    Command{ name: "Go to line", keys: "Ctrl+G", sym: 'g', mods: ctrl, menu: 5 },
+    Command{ name: "Go to matching bracket", keys: "Ctrl+M", sym: 'm', mods: ctrl, menu: 5 },
+    Command{ name: "Go to definition", keys: "F12", sym: x11.F12, menu: 5, line: true },
+    Command{ name: "Go back", keys: "Alt+Left", sym: x11.Left, mods: alt, menu: 5 },
+    Command{ name: "Uses of the name", keys: "Shift+F12", sym: x11.F12, mods: shift, menu: 5 },
+    Command{ name: "Commands by name", keys: "Ctrl+Shift+P", sym: 'P', mods: ctrl | shift, menu: 6 },
+    Command{ name: "Run the program", keys: "F5", sym: x11.F5, menu: 6, line: true },
+    Command{ name: "Test the folder", keys: "F6", sym: x11.F6, menu: 6 },
+    Command{ name: "Stop the program", keys: "Shift+F5", sym: x11.F5, mods: shift, menu: 6 },
 }
+
+// Menus are the menu bar's; Alt with a letter of Letters opens one.
+let Menus = [7]string{"File", "Edit", "Selection", "Find", "View", "Goto", "Tools"}
+let Letters = "fesnvgt"
+let OnTree = -1 // a menu of the sidebar
+let OnText = -2 // and of the text
+let TextItems = [7]string{"Cut", "Copy", "Paste", "Select all", "Go to definition", "Uses of the name", "Rename everywhere"}
 let SideWidth = 240.0
 
 // Page is an open text.
@@ -146,12 +158,14 @@ struct Tip {
     lines []string // none when there is no tip
 }
 
-// Menu is what the right button offers for a line of the sidebar.
+// Menu is an open menu.
 struct Menu {
     open bool
+    kind i64 // one of Menus, OnTree or OnText
+    pick i64 // the item under the mouse, -1 for none
     x    f64
     y    f64
-    path string // of the line
+    path string // OnTree: of the line
     dir  bool   // it is a folder
     top  bool   // it is the folder the window shows: stays as it is
 }
@@ -242,8 +256,13 @@ func (v View) shown(half i64) i64 {
     return at
 }
 
+// barH is the height of the menu bar.
+func (v View) barH() f64 {
+    return v.lineH + 6.0
+}
+
 func (v View) y0() f64 {
-    return v.lineH + 12.0
+    return v.barH() + v.lineH + 12.0
 }
 
 // room is the height of the area for the text.
@@ -256,7 +275,7 @@ func (v View) room() f64 {
 
 // choosing reports whether the bar is a list to choose from.
 func (v View) choosing() bool {
-    return v.prompt == GoTo || v.prompt == Commands
+    return v.prompt == GoTo || v.prompt == Commands || v.prompt == OpenAt
 }
 
 // panelH is the height of the panel.
@@ -497,7 +516,7 @@ func (v mut View) build(u mut ui.Ui) bool {
         whole = v.half(false, mut u)
         v.at = at
         let side = v.sideW()
-        u.Box(side + math.Floor((w - side) / 2.0) - 1.0, 0.0, 1.0, v.h, ui.Faint)
+        u.Box(side + math.Floor((w - side) / 2.0) - 1.0, v.barH(), 1.0, v.h, ui.Faint)
     }
     whole = v.half(true, mut u) && whole
     if v.panel.open {
@@ -506,6 +525,7 @@ func (v mut View) build(u mut ui.Ui) bool {
     if v.folder {
         v.sidebar(mut u)
     }
+    v.menus(mut u)
     if v.choosing() {
         v.chooser(mut u)
     } else if v.prompt != "" {
@@ -530,6 +550,7 @@ func (v mut View) build(u mut ui.Ui) bool {
     }
     if v.menu.open {
         v.choices(mut u)
+        v.menus(mut u) // (over what takes the clicks outside of the menu)
     } else if len(v.tip.lines) > 0 {
         v.told(mut u)
     }
@@ -913,28 +934,93 @@ func (v View) name(at i64) (string, i64) {
     return s, start + from
 }
 
+// items is what the open menu offers.
+func (v View) offers() []Command {
+    let mut out []Command
+    if v.menu.kind == OnTree {
+        for i in 0..len(Items) {
+            if i < 2 || !v.menu.top {
+                append(mut out, Command{ name: Items[i], line: i == 2 })
+            }
+        }
+    } else if v.menu.kind == OnText {
+        for name in TextItems {
+            for c in AllCommands {
+                if c.name == name {
+                    append(mut out, Command{ name: c.name, keys: c.keys, sym: c.sym, mods: c.mods, line: name == "Select all" || name == "Go to definition" })
+                }
+            }
+        }
+    } else {
+        for c in AllCommands {
+            if c.menu == v.menu.kind {
+                append(mut out, c)
+            }
+        }
+    }
+    return out
+}
+
+// unfold opens the ith menu of the bar.
+func (v mut View) unfold(i i64) {
+    let mut x = 0.0
+    for m in Menus[:i] {
+        x += f64(len(m) + 2) * v.cell
+    }
+    v.menu = Menu{ open: true, kind: i, pick: -1, x: x, y: v.barH() }
+}
+
+// menus draws the menu bar: "menus".
+func (v View) menus(u mut ui.Ui) {
+    let bar = ui.Rect{ W: v.w, H: v.barH() }
+    u.Fill(bar, ui.Now)
+    let mut x = 0.0
+    for i, m in Menus {
+        let w = f64(len(m) + 2) * v.cell
+        let r = ui.Rect{ X: x, W: w, H: bar.H }
+        if v.menu.open && v.menu.kind == i {
+            u.Fill(r, ui.Mark)
+        }
+        u.Text([]u8(m), x + v.cell, 3.0, x + w, ui.Ink)
+        let letter = strings.IndexByte(strings.ToLower(m), Letters[i])
+        u.Box(x + f64(1 + letter) * v.cell, v.lineH + 1.0, v.cell, 1.0, ui.Faint)
+        u.Area("menus", i, r)
+        x += w
+    }
+}
+
 // choices draws the menu: "menu".
 func (v View) choices(u mut ui.Ui) {
-    let mut n = len(Items)
-    if v.menu.top {
-        n = 2
+    let items = v.offers()
+    let n = len(items)
+    let mut cols = 0
+    for c in items {
+        cols = max(cols, len(c.name) + len(c.keys))
     }
     let tall = v.lineH + 4.0
-    let w = 22.0 * v.cell
+    let w = f64(cols + 6) * v.cell
     let r = ui.Rect{ X: max(min(v.menu.x, v.w - w), 0.0), Y: max(min(v.menu.y, v.h - tall * f64(n)), 0.0), W: w, H: tall * f64(n) }
     u.Panel("menu", r)
     let mut at = 0.0
     let l = u.List("menu", r, n, tall, mut at)
-    for i in 0..n {
-        let row = u.Row(l, i, false)
-        u.Text([]u8(Items[i]), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
+    for i, c in items {
+        let row = u.Row(l, i, i == v.menu.pick)
+        let mut ink = ui.Faint
+        if i == v.menu.pick {
+            ink = ui.Ink
+        }
+        if c.line {
+            u.Box(row.X, row.Y, w, 1.0, ui.Faint)
+        }
+        u.Text([]u8(c.name), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
+        u.Text([]u8(c.keys), row.X + w - ui.Pad - f64(len(c.keys)) * v.cell, row.Y + 2.0, row.X + w, ink)
     }
     u.EndList(l)
 }
 
 // tabs draws the tabs: "tab" is one, "close" its closing sign.
 func (v View) tabs(focus bool, u mut ui.Ui) {
-    let bar = ui.Rect{ X: v.x0(), W: v.x1() - v.x0(), H: v.y0() }
+    let bar = ui.Rect{ X: v.x0(), Y: v.barH(), W: v.x1() - v.x0(), H: v.y0() - v.barH() }
     u.Clip(bar)
     u.Fill(bar, ui.Side)
     let mut x = v.tabStart()
@@ -942,7 +1028,7 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
         if v.pages[i].half != v.pages[v.at].half {
             continue
         }
-        let r = ui.Rect{ X: x, W: v.tabWidth(v.pages[i]), H: bar.H }
+        let r = ui.Rect{ X: x, Y: bar.Y, W: v.tabWidth(v.pages[i]), H: bar.H }
         let mut ink = ui.Faint
         if i == v.at {
             u.Box(r.X, r.Y, r.W - 1.0, r.H, ui.Back)
@@ -954,10 +1040,10 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
         if v.pages[i].ed.Changed() {
             sign = "•"
         }
-        u.Text([]u8(v.pages[i].title()), x + ui.Pad, 6.0, x + r.W - 3.0 * v.cell, ink)
-        u.Text([]u8(sign), x + r.W - 1.6 * v.cell, 6.0, v.w, ui.Faint)
+        u.Text([]u8(v.pages[i].title()), x + ui.Pad, r.Y + 6.0, x + r.W - 3.0 * v.cell, ink)
+        u.Text([]u8(sign), x + r.W - 1.6 * v.cell, r.Y + 6.0, v.w, ui.Faint)
         u.Area("tab", i, r)
-        u.Area("close", i, ui.Rect{ X: x + r.W - 2.0 * v.cell - 2.0, W: 2.0 * v.cell + 2.0, H: r.H })
+        u.Area("close", i, ui.Rect{ X: x + r.W - 2.0 * v.cell - 2.0, Y: r.Y, W: 2.0 * v.cell + 2.0, H: r.H })
         x += r.W
     }
     u.Unclip()
@@ -965,9 +1051,9 @@ func (v View) tabs(focus bool, u mut ui.Ui) {
 
 // sidebar draws the folder: "tree".
 func (v mut View) sidebar(u mut ui.Ui) {
-    let r = ui.Rect{ W: v.sideW(), H: v.h }
+    let r = ui.Rect{ Y: v.barH(), W: v.sideW(), H: v.h - v.barH() }
     u.Fill(r, ui.Side)
-    let l = u.List("tree", ui.Rect{ Y: 6.0, W: r.W, H: max(r.H - 6.0, 0.0) }, len(v.tree.Entries), v.lineH, mut v.side)
+    let l = u.List("tree", ui.Rect{ Y: r.Y + 6.0, W: r.W, H: max(r.H - 6.0, 0.0) }, len(v.tree.Entries), v.lineH, mut v.side)
     for i in l.First..l.Last {
         let e = clone(v.tree.Entries[i])
         let row = u.Row(l, i, e.Path == v.pages[v.at].file)
@@ -1017,12 +1103,12 @@ func (v mut View) hits(all ui.Rect, u mut ui.Ui) {
 func (v mut View) chooser(u mut ui.Ui) {
     let w = min(v.w - 2.0 * ui.Pad, 640.0)
     let tall = v.lineH + 4.0
-    let mut r = ui.Rect{ X: math.Floor((v.w - w) / 2.0), W: w, H: min(tall * 13.0 + 8.0, v.h) }
+    let mut r = ui.Rect{ X: math.Floor((v.w - w) / 2.0), Y: v.barH(), W: w, H: min(tall * 13.0 + 8.0, v.h) }
     r.H = min(r.H, tall * f64(max(len(v.found), 1) + 1) + 8.0)
     u.Panel("chooser", r)
     let head = r.Top(tall + 4.0)
     u.Fill(head, ui.Now)
-    u.Field("field", ui.Rect{ X: head.X + ui.Pad, Y: 4.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
+    u.Field("field", ui.Rect{ X: head.X + ui.Pad, Y: head.Y + 4.0, W: w - 2.0 * ui.Pad, H: v.lineH }, v.prompt, v.field)
     if len(v.found) == 0 {
         u.Text([]u8("nothing"), r.X + ui.Pad, r.Y + 2.0, r.X + w, ui.Faint)
         return
@@ -1041,6 +1127,16 @@ func (v mut View) chooser(u mut ui.Ui) {
             }
             u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Ink)
             u.Text([]u8(keys), row.X + w - ui.Pad - f64(len(keys)) * v.cell, row.Y + 2.0, row.X + w, ui.Faint)
+            continue
+        }
+        if v.prompt == OpenAt {
+            if path == "." {
+                u.Text([]u8("Open this folder"), row.X + ui.Pad, row.Y + 2.0, row.X + w, ui.Caret)
+            } else if strings.HasSuffix(path, "/") {
+                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, Type)
+            } else {
+                u.Text([]u8(path), row.X + ui.Pad, row.Y + 2.0, row.X + w - ui.Pad, ui.Ink)
+            }
             continue
         }
         let name = filepath.Base(path)
