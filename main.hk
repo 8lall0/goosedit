@@ -297,6 +297,11 @@ func (a mut App) hear(r problems.Report) {
                 a.view.show()
             }
         }
+        problems.Report.Items(items) {
+            a.view.items = clone(items)
+            a.view.item = 0
+            a.view.chosen = false
+        }
         problems.Report.Nowhere {
             a.view.note = "No definition for what is here"
         }
@@ -313,6 +318,68 @@ func (a mut App) hear(r problems.Report) {
 func (a App) spot() Spot {
     let sels = clone(a.view.pages[a.view.at].ed.Sels)
     return Spot{ file: a.view.pages[a.view.at].file, at: sels[len(sels) - 1].Head }
+}
+
+// suggest asks for what could be written, when a word or a member of
+// something was just started.
+func (a mut App) suggest(typed string) {
+    a.view.item = 0
+    a.view.chosen = false
+    if len(typed) != 1 || typed != "." && !wordByte(typed[0]) || len(a.view.pages[a.view.at].ed.Sels) != 1 {
+        truncate(mut a.view.items, 0)
+        return
+    }
+    let w, start = a.view.word()
+    if start == a.view.start && (len(w) > 1 || len(a.view.items) > 0) || w != "" && w[0] <= '9' {
+        return // the answer to its first letter holds these too
+    }
+    truncate(mut a.view.items, 0)
+    a.tell()
+    if len(a.honk) == 0 || a.view.pages[a.view.at].told < 0 {
+        return
+    }
+    a.view.start = start
+    let at = start + len(w)
+    let line = a.view.pages[a.view.at].ed.Doc.LineOf(at)
+    let before = a.view.pages[a.view.at].ed.Doc.Get(a.view.pages[a.view.at].ed.Doc.Start(line), at)
+    a.honk[0].Tell(a.view.pages[a.view.at].file, problems.Change.Complete(line, unitsIn(before)))
+}
+
+// offered takes a key while items are offered, and reports whether it was for
+// them.
+func (a mut App) offered(sym i64) bool {
+    let items = a.view.fitting()
+    let n = len(items)
+    if n == 0 {
+        return false
+    }
+    match sym {
+        x11.Down {
+            a.view.item = (a.view.item + 1) % n
+            a.view.chosen = true
+        }
+        x11.Up {
+            a.view.item = (a.view.item + n - 1) % n
+            a.view.chosen = true
+        }
+        x11.Escape {
+            truncate(mut a.view.items, 0)
+        }
+        x11.TabKey, x11.Return, x11.Enter {
+            // (Enter is a new line, unless one was chosen)
+            if sym != x11.TabKey && !a.view.chosen {
+                return false
+            }
+            let w, _ = a.view.word()
+            let label = clone(items[min(a.view.item, n - 1)].Label)
+            a.view.pages[a.view.at].ed.Insert([]u8(label[len(w):]))
+            truncate(mut a.view.items, 0)
+        }
+        else {
+            return false
+        }
+    }
+    return true
 }
 
 // where goes to the definition of what is at the caret, when honk answers.
@@ -456,6 +523,13 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     if ctrl && a.command(sym, extend) {
         return
     }
+    if !ctrl && a.offered(sym) {
+        a.view.show()
+        return
+    }
+    if ctrl || typed == "" && sym != x11.BackSpace {
+        truncate(mut a.view.items, 0)
+    }
     if sym == x11.F12 {
         a.where()
         return
@@ -570,6 +644,7 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                 }
             } else if typed != "" {
                 a.view.pages[a.view.at].ed.Insert([]u8(typed))
+                a.suggest(typed)
             } else {
                 return // a modifier alone
             }
@@ -752,6 +827,7 @@ func (a mut App) take(e x11.Event) {
         }
         x11.Event.Press(x, y, mods) {
             a.view.note = ""
+            truncate(mut a.view.items, 0)
             if a.view.asking && a.view.prompt == GoTo {
                 a.view.asking = false
                 let i = a.view.foundAt(x, y)

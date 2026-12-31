@@ -111,11 +111,15 @@ struct View {
     side   f64  // how far the sidebar is scrolled
     w      f64  // the window's size
     h      f64
-    note   string      // told at the bottom until the next key
-    prompt string      // what the bar asks: "Find: ", "Save as: "
-    files  []tree.File // what Ctrl+P chooses from
-    found  []string    // those that answer the query
-    pick   i64         // the one chosen
+    note   string          // told at the bottom until the next key
+    prompt string          // what the bar asks: "Find: ", "Save as: "
+    files  []tree.File     // what Ctrl+P chooses from
+    found  []string        // those that answer the query
+    pick   i64             // the one chosen
+    items  []problems.Item // what could be written where the word at start is
+    start  i64
+    item   i64  // the one chosen
+    chosen bool // with the arrows
     glyphs Glyphs
     quads  []gpu.Quad
     asking bool   // the bar for finding is open
@@ -390,6 +394,7 @@ func (v mut View) build(out mut gpu.Gpu) bool {
         let size = max(h * h / (end + h), 32.0)
         v.box(w - 9.0, v.y0() + (h - size) * v.pages[v.at].top / end, 7.0, size, Bar)
     }
+    v.offer(left, shift, mut out)
     v.tabs(mut out)
     if v.folder {
         v.sidebar(mut out)
@@ -542,6 +547,79 @@ func (v View) foundAt(x i64, y i64) i64 {
         return -1
     }
     return i
+}
+
+// word is the last caret's word up to it, and where it starts.
+func (v View) word() (string, i64) {
+    let sels = clone(v.pages[v.at].ed.Sels)
+    let at = sels[len(sels) - 1].Head
+    let from = max(at - 200, v.pages[v.at].ed.Doc.Start(v.pages[v.at].ed.Doc.LineOf(at)))
+    let b = v.pages[v.at].ed.Doc.Get(from, at)
+    let mut k = len(b)
+    for k > 0 && wordByte(b[k - 1]) {
+        k--
+    }
+    let w, _ = string(b[k:])
+    return w, from + k
+}
+
+func wordByte(c u8) bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// fitting are the items that go on from what is written, none when the caret
+// has left the word.
+func (v View) fitting() []problems.Item {
+    let mut out []problems.Item
+    if len(v.items) == 0 {
+        return out
+    }
+    let w, start = v.word()
+    if start != v.start {
+        return out
+    }
+    for i in v.items {
+        if strings.HasPrefix(i.Label, w) && i.Label != w {
+            append(mut out, clone(i))
+            if len(out) == 8 {
+                break
+            }
+        }
+    }
+    return out
+}
+
+// offer draws the items under the caret, or over it where there is no room.
+func (v mut View) offer(left f64, shift f64, out mut gpu.Gpu) {
+    let items = v.fitting()
+    if len(items) == 0 || v.asking {
+        return
+    }
+    let mut cols = 0
+    let mut names = 0
+    for i in items {
+        names = max(names, edit.Width([]u8(i.Label)))
+        cols = max(cols, min(edit.Width([]u8(i.Detail)), 50))
+    }
+    let w = f64(names + cols + 4) * v.cell
+    let tall = f64(len(items)) * v.lineH + 4.0
+    let x = max(min(left + f64(v.pages[v.at].ed.Column(v.start)) * v.cell - v.cell, v.w - w - 4.0), 0.0)
+    let line = math.Floor(f64(v.pages[v.at].ed.Doc.LineOf(v.start)) * v.lineH + shift)
+    let mut y = line + v.lineH + 2.0
+    if y + tall > v.h {
+        y = line - tall - 2.0
+    }
+    v.box(x - 1.0, y - 1.0, w + 2.0, tall + 2.0, Faint)
+    v.box(x, y, w, tall, Side)
+    truncate(mut v.spans, 0)
+    for k, i in items {
+        let at = y + 2.0 + f64(k) * v.lineH
+        if k == v.item {
+            v.box(x, at, w, v.lineH, Mark)
+        }
+        v.text([]u8(i.Label), x + v.cell, at, x + w - v.cell, Ink, mut out)
+        v.text([]u8(i.Detail), x + f64(names + 3) * v.cell, at, x + w - 2.0 * v.cell, Faint, mut out)
+    }
 }
 
 // chooser draws the files Ctrl+P found.

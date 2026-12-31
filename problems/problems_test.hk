@@ -54,6 +54,22 @@ func TestHonk(t mut testing.T) {
     if !(r is Report.Nowhere) {
         t.Errorf("%v", r)
     }
+    h.Tell(file, Change.Complete(3, 5))
+    r, _ = recv(h.Reports)
+    match r {
+        Report.Items(items) {
+            let mut found = false
+            for i in items {
+                found = found || i.Label == "f"
+            }
+            if !found {
+                t.Errorf("%v", items)
+            }
+        }
+        else {
+            t.Errorf("%v", r)
+        }
+    }
 }
 
 func TestURI(t mut testing.T) {
