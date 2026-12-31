@@ -94,7 +94,7 @@ struct Page {
     ed     edit.Editor
     file   string             // "" for a text without a file
     disk   i64                // when the file was last changed, as far as we know
-    honk   bool               // the text is Honk: color it
+    lang   i64                // how to color it, one of syntax
     states []u8               // the syntax state before each line, as far as looked at
     top    f64                // the pixel of the text at the area's top
     goal   f64                // where top is moving to
@@ -359,11 +359,11 @@ func (v mut View) brackets() (i64, i64) {
 // inert is line i with its strings and comments blanked.
 func (v mut View) inert(i i64) []u8 {
     let mut b = clone(bytes.TrimRight(v.pages[v.at].ed.Doc.Line(i, 65536), "\r\n"))
-    if !v.pages[v.at].honk || i >= len(v.pages[v.at].states) {
+    if v.pages[v.at].lang == 0 || i >= len(v.pages[v.at].states) {
         return b
     }
     truncate(mut v.spans, 0)
-    let _ = syntax.Line(b, v.pages[v.at].states[i], mut v.spans)
+    let _ = syntax.Line(v.pages[v.at].lang, b, v.pages[v.at].states[i], mut v.spans)
     for s in v.spans {
         if s.Kind == syntax.Kind.Text || s.Kind == syntax.Kind.Comment {
             for k in s.From..min(s.To, len(b)) {
@@ -440,7 +440,7 @@ func (v mut View) look(last i64) bool {
     for i in 0..end - first {
         let line = bytes.TrimRight(v.pages[v.at].ed.Doc.Get(starts[i], starts[i + 1]), "\r\n")
         truncate(mut v.spans, 0)
-        append(mut v.pages[v.at].states, syntax.Line(line, v.pages[v.at].states[first + i], mut v.spans))
+        append(mut v.pages[v.at].states, syntax.Line(v.pages[v.at].lang, line, v.pages[v.at].states[first + i], mut v.spans))
     }
     return end == last
 }
@@ -452,7 +452,7 @@ func (v mut View) colored(line []u8, i i64, x f64, y f64, w f64, u mut ui.Ui) {
         state = v.pages[v.at].states[i]
     }
     truncate(mut v.spans, 0)
-    let _ = syntax.Line(line, state, mut v.spans)
+    let _ = syntax.Line(v.pages[v.at].lang, line, state, mut v.spans)
     let mut paint []ui.Span
     for s in v.spans {
         append(mut paint, ui.Span{ From: s.From, To: s.To, Color: colorOf(s.Kind) })
@@ -554,7 +554,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
     if v.map {
         known = max(last, min(v.mapTop(h) + i64(h / SmallLine) + 1, lines))
     }
-    let whole = !v.pages[v.at].honk || v.look(known)
+    let whole = v.pages[v.at].lang == 0 || v.look(known)
     let starts = v.pages[v.at].ed.Doc.Starts(first, last)
     let from = starts[0]
     let to = starts[last - first]
@@ -601,7 +601,7 @@ func (v mut View) half(focus bool, u mut ui.Ui) bool {
         let y = f64(i) * v.lineH + shift
         let mut line = v.pages[v.at].ed.Doc.Get(starts[i - first], min(starts[i - first + 1], starts[i - first] + most))
         line = bytes.TrimRight(line, "\r\n")
-        if v.pages[v.at].honk {
+        if v.pages[v.at].lang > 0 {
             v.colored(line, i, left, y, w, mut u)
         } else {
             u.Text(line, left, y, w, ui.Ink)
@@ -664,8 +664,8 @@ func (v mut View) small(r ui.Rect, u mut ui.Ui) {
     for i in 0..last - first {
         let line = v.pages[v.at].ed.Doc.Get(starts[i], min(starts[i + 1], starts[i] + cols))
         truncate(mut v.spans, 0)
-        if v.pages[v.at].honk && first + i < len(v.pages[v.at].states) {
-            let _ = syntax.Line(line, v.pages[v.at].states[first + i], mut v.spans)
+        if v.pages[v.at].lang > 0 && first + i < len(v.pages[v.at].states) {
+            let _ = syntax.Line(v.pages[v.at].lang, line, v.pages[v.at].states[first + i], mut v.spans)
         }
         let mut span = 0
         let mut from = 0

@@ -19,6 +19,7 @@ import "search"
 import "slices"
 import "strconv"
 import "strings"
+import "syntax"
 import "text"
 import "thread"
 import "time"
@@ -146,7 +147,7 @@ func (a mut App) open(name string) {
         a.view.note = fmt.Sprintf("Not opened: %v", err)
         return
     }
-    let page = Page{ half: a.view.pages[a.view.at].half, ed: edit.New(doc), file: file, disk: disk, honk: isHonk(file), told: -1 }
+    let page = Page{ half: a.view.pages[a.view.at].half, lang: langOf(file, doc), ed: edit.New(doc), file: file, disk: disk, told: -1 }
     // an untouched text without a file makes room
     let at = a.view.at
     if a.view.pages[at].file == "" && !a.view.pages[at].ed.Changed() && a.view.pages[at].ed.Doc.Len() == 0 {
@@ -200,15 +201,8 @@ func (a mut App) line(n string) {
     a.view.show()
 }
 
-// commentMark is what starts a comment in file.
-func commentMark(file string) string {
-    let name = filepath.Base(file)
-    for end in []string{".py", ".sh", ".toml", ".yml", ".yaml", ".conf", ".gitignore", "Makefile", "Dockerfile"} {
-        if strings.HasSuffix(name, end) {
-            return "#"
-        }
-    }
-    return "//"
+func langOf(file string, doc text.Doc) i64 {
+    return syntax.Of(file, bytes.TrimSpace(doc.Line(0, 200)))
 }
 
 func (a mut App) saveAs(name string) {
@@ -227,7 +221,7 @@ func (a mut App) saveAs(name string) {
     a.forget(a.view.at)
     a.view.pages[a.view.at].file = file
     a.view.pages[a.view.at].disk = 0
-    a.view.pages[a.view.at].honk = isHonk(file)
+    a.view.pages[a.view.at].lang = langOf(file, a.view.pages[a.view.at].ed.Doc)
     a.save()
 }
 
@@ -1016,7 +1010,12 @@ func (a mut App) key(sym i64, mods i64, typed string) {
             if ctrl {
                 match sym {
                     '/', x11.Slash {
-                        a.view.pages[a.view.at].ed.Comment(commentMark(a.view.pages[a.view.at].file))
+                        let mark = syntax.Mark(a.view.pages[a.view.at].lang)
+                        if mark == "" {
+                            a.view.note = "No comments for this kind of file"
+                            return
+                        }
+                        a.view.pages[a.view.at].ed.Comment(mark)
                     }
                     'g' {
                         a.bar(ToLine, "")
@@ -1515,7 +1514,8 @@ func (a mut App) made(prompt string, name string) {
                 a.forget(i)
                 a.letGo(i) // to be kept again, for its new name
                 a.view.pages[i].file = path + file[len(target):]
-                a.view.pages[i].honk = isHonk(a.view.pages[i].file)
+                a.view.pages[i].lang = langOf(a.view.pages[i].file, a.view.pages[i].ed.Doc)
+                truncate(mut a.view.pages[i].states, 0)
             }
         }
     }
@@ -1577,7 +1577,7 @@ func (a mut App) noticed() {
         if doc.Len() > 1 << 22 {
             // a big one without the undo, which would keep each old text
             a.forget(i)
-            a.view.pages[i] = Page{ half: a.view.pages[i].half, seen: a.view.pages[i].seen, ed: edit.New(doc), file: file, honk: isHonk(file), told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
+            a.view.pages[i] = Page{ half: a.view.pages[i].half, seen: a.view.pages[i].seen, lang: langOf(file, doc), ed: edit.New(doc), file: file, told: -1, top: a.view.pages[i].top, goal: a.view.pages[i].goal }
         } else {
             a.view.pages[i].ed.Rewrite(doc.Get(0, doc.Len()))
             a.view.pages[i].ed.Saved()

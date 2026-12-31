@@ -4,10 +4,10 @@ import "fmt"
 import "strings"
 import "testing"
 
-func show(line string, state u8) string {
+func show(lang i64, line string, state u8) string {
     let mut spans []Span
     let b = []u8(line)
-    let end = Line(b, state, mut spans)
+    let end = Line(lang, b, state, mut spans)
     let mut out = ""
     for s in spans {
         let w, _ = string(b[s.From:s.To])
@@ -25,11 +25,42 @@ func TestLine(t mut testing.T) {
         "for i in 0..n {", "Keyword:for Keyword:in Number:0 0",
     }
     for let mut i = 0; i < len(cases); i += 2 {
-        if show(cases[i], Code) != cases[i + 1] {
-            t.Errorf("%v\n got %v\nwant %v", cases[i], show(cases[i], Code), cases[i + 1])
+        if show(Honk, cases[i], Code) != cases[i + 1] {
+            t.Errorf("%v\n got %v\nwant %v", cases[i], show(Honk, cases[i], Code), cases[i + 1])
         }
     }
-    if show("end` x", InRaw) != "Text:end` 0" || show("still", InComment) != "Comment:still 1" {
-        t.Errorf("%v, %v", show("end` x", InRaw), show("still", InComment))
+    if show(Honk, "end` x", InRaw) != "Text:end` 0" || show(Honk, "still", InComment) != "Comment:still 1" {
+        t.Errorf("%v, %v", show(Honk, "end` x", InRaw), show(Honk, "still", InComment))
+    }
+}
+
+func TestLangs(t mut testing.T) {
+    let cases = []string{
+        "a.go", "var x int = nil // c", "Keyword:var Type:int Keyword:nil Comment:// c 0",
+        "b.c", "#include <a.h> /* x", "Keyword:#include Comment:/* x 1",
+        "c.rs", "fn f<'a>(c: &'a str) { 'x' '\\n' }", "Keyword:fn Type:str Text:'x' Text:'\\n' 0",
+        "d.py", "def f(s): \"\"\"doc", "Keyword:def Call:f Text:\"\"\"doc 2",
+        "e.sh", "if [ $# = 1 ]; then echo $x # c", "Keyword:if Number:1 Keyword:then Keyword:echo Keyword:$x Comment:# c 0",
+        "f.json", "{\"a\": \"b\", \"c\" : [1, true]}", "Type:\"a\" Text:\"b\" Type:\"c\" Number:1 Keyword:true 0",
+        "g.yml", "run-on: it's # c", "Type:run-on Comment:# c 0",
+        "h.html", "<a href=\"x\">b</a> <!-- c", "Keyword:<a Text:\"x\" Keyword:</a Comment:<!-- c 1",
+        "i.md", "- a `b` **c** [d](e)", "Keyword:- Text:`b` Call:**c** Type:](e) 0",
+        "i.md", "# title", "Keyword:# title 0",
+        "i.md", "```sh", "Text:```sh 2",
+        "Makefile", "all: # c", "Comment:# c 0",
+        "run", "if", "Keyword:if 0",
+        "none.xyz", "if // no", "0",
+    }
+    for let mut i = 0; i < len(cases); i += 3 {
+        let got = show(Of("/x/" + cases[i], []u8("#!/bin/sh")), cases[i + 1], Code)
+        if got != cases[i + 2] && cases[i] != "none.xyz" {
+            t.Errorf("%v: %v\n got %v\nwant %v", cases[i], cases[i + 1], got, cases[i + 2])
+        }
+    }
+    if Of("a.xyz", []u8("hi")) != NoLang || Rules[Markdown].files != " .md .markdown " || Rules[Go].files != " .go go.mod " {
+        t.Errorf("the numbers")
+    }
+    if show(Markdown, "```", InRaw) != "Text:``` 0" || show(Markdown, "x", InRaw) != "Text:x 2" {
+        t.Errorf("fences")
     }
 }

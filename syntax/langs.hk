@@ -1,0 +1,109 @@
+module syntax
+
+import "path/filepath"
+import "strings"
+
+// the languages, numbers for Rules
+let NoLang = 0
+let Honk = 1
+let Go = 2
+let Markdown = 15
+
+// Rule is how a language's words are told apart.
+struct Rule {
+    files string // the ends of its files' names, between spaces
+    line  string // starts a comment, to the line's end
+    open  string // starts one that ends at close
+    close string
+    raw   string // starts and ends a text of many lines
+    raw2  string
+    ticks bool // ' is for one character, or for names (a Rust lifetime)
+    sign  rune // starts a keyword: # of #include, 0 for none
+    keys  bool // data: a name with a value is a key
+    words string
+    types string
+}
+
+let cWords = " auto break case catch class const constexpr continue default delete do else enum extern final for friend goto if inline namespace new noexcept nullptr operator override private protected public register return sizeof static struct switch template this throw try typedef typename union using virtual volatile while true false NULL "
+
+// (from is a name in Honk far more often than the word before a borrow's sources)
+let Rules = [17]Rule{
+    Rule{},
+    Rule{
+        files: " .hk honk.mod ", line: "//", open: "/*", close: "*/", raw: "`",
+        words: " asm break continue else enum export for func if import in interface is let map match module mut own rc return select struct true false type chan ",
+        types: " any bool error f32 f64 i16 i32 i64 i8 rune string u16 u32 u64 u8 ",
+    },
+    Rule{
+        files: " .go go.mod ", line: "//", open: "/*", close: "*/", raw: "`",
+        words: " break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil iota module require ",
+        types: " any bool byte complex128 complex64 error float32 float64 int int16 int32 int64 int8 rune string uint uint16 uint32 uint64 uint8 uintptr ",
+    },
+    Rule{
+        files: " .c .h .cc .cpp .cxx .hpp .hh .ino .m ", line: "//", open: "/*", close: "*/", sign: '#', words: cWords,
+        types: " bool char double float int long short signed size_t ssize_t unsigned void wchar_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t uintptr_t intptr_t ",
+    },
+    Rule{
+        files: " .rs ", line: "//", open: "/*", close: "*/", ticks: true,
+        words: " as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while ",
+        types: " bool char f32 f64 i128 i16 i32 i64 i8 isize str u128 u16 u32 u64 u8 usize ",
+    },
+    Rule{
+        files: " .js .mjs .cjs .ts .tsx .jsx ", line: "//", open: "/*", close: "*/", raw: "`",
+        words: " async await break case catch class const continue debugger default delete do else enum export extends false finally for from function if implements import in instanceof interface let new null of private public return static super switch this throw true try type typeof undefined var void while yield ",
+        types: " any boolean number string never unknown object ",
+    },
+    Rule{
+        files: " .py .pyi ", line: "#", raw: "\"\"\"", raw2: "'''", sign: '@',
+        words: " and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield True False None match case self ",
+        types: " bool bytes dict float int list object set str tuple ",
+    },
+    Rule{
+        files: " .sh .bash .zsh .bashrc .zshrc .profile Makefile makefile .mk Dockerfile PKGBUILD ", line: "#", sign: '$',
+        words: " case do done elif else esac exit export fi for function if in local return set shift source test then trap unset until while cd echo RUN FROM COPY ENV CMD ENTRYPOINT WORKDIR ",
+    },
+    Rule{ files: " .json .jsonc .webmanifest ", line: "//", keys: true, words: " true false null " },
+    Rule{ files: " .toml .yml .yaml .ini .conf .cfg .gitignore .gitmodules .editorconfig .desktop .service ", line: "#", ticks: true, keys: true, words: " true false yes no on off null " },
+    Rule{ files: " .html .htm .xml .svg .xhtml .vue .plist ", open: "<!--", close: "-->", ticks: true, sign: '<' },
+    Rule{ files: " .css .scss .less ", open: "/*", close: "*/", sign: '@', words: " important " },
+    Rule{
+        files: " .java .kt .kts .cs .swift .scala .dart .zig .gradle ", line: "//", open: "/*", close: "*/", raw: "\"\"\"",
+        words: " abstract as break case catch class companion const continue data default do else enum extends false final finally for fn fun func guard if implements import in init interface internal is it let namespace new nil null object open operator override package private protected pub public return sealed self static struct super switch this throw throws trait true try typealias using val var virtual void when where while yield ",
+        types: " bool boolean byte char double float int long short string u8 u16 u32 u64 i8 i16 i32 i64 usize f32 f64 ",
+    },
+    Rule{
+        files: " .lua .sql .hs .lean .tla .ada ", line: "--", ticks: true, open: "/-", close: "-/",
+        words: " and begin by case class create data deriving do else elseif end exact false for from fun function have if import in inductive insert instance into let local match module namespace nil not of open or repeat return section select set structure table theorem then true type until update values where while with SELECT FROM WHERE INSERT INTO UPDATE SET VALUES CREATE TABLE AND OR NOT NULL MODULE EXTENDS VARIABLES CONSTANTS ",
+    },
+    Rule{
+        files: " .ll .s .S .asm .lisp .el .clj ", line: ";", ticks: true, sign: '%',
+        words: " define declare label br ret call load store alloca getelementptr icmp fcmp add sub mul phi select switch bitcast zext sext trunc type constant private global defn let if ",
+        types: " i1 i8 i16 i32 i64 i128 ptr void double float ",
+    },
+    Rule{ files: " .md .markdown " },
+    Rule{ files: " .rb .pl .r .R .jl .ex .nim .tcl .cmake CMakeLists.txt ", line: "#", words: " and begin break case class def defmodule do else elsif end false for function if in let module my nil not or proc require return self sub then true unless until use while yield " },
+}
+
+// Of is the language of a file, from its name or its first line.
+func Of(file string, first []u8) i64 {
+    let name = filepath.Base(file)
+    for i in 1..len(Rules) {
+        if has(Rules[i].files, []u8(name)) || has(Rules[i].files, []u8(filepath.Ext(name))) {
+            return i
+        }
+    }
+    if at(first, 0, "#!") {
+        let s, _ = string(first)
+        for i in 1..len(Rules) {
+            if has(Rules[i].files, []u8(".sh")) && strings.HasSuffix(s, "sh") || has(Rules[i].files, []u8(".py")) && strings.Contains(s, "python") {
+                return i
+            }
+        }
+    }
+    return NoLang
+}
+
+// Mark is what starts a comment of a line in lang, "" for none.
+func Mark(lang i64) string {
+    return clone(Rules[lang].line)
+}
