@@ -156,6 +156,12 @@ func TestFind(t mut testing.T) {
     append(mut b, []u8("needle")...)
     append(mut b, bytes.Repeat([]u8("."), 1000)...)
     let e = New(text.New(b))
+    append(mut b, []u8("needle")...)
+    let two = New(text.New(b))
+    let last = len(b) - 6
+    if two.FindBack([]u8("needle"), last) != 65535 || two.FindBack([]u8("needle"), 65535) != last || two.FindBack([]u8("needle"), len(b)) != last || two.FindBack([]u8("nothing"), 9) != -1 || two.FindBack([]u8("needle"), 0) != last {
+        t.Errorf("back: %v %v", two.FindBack([]u8("needle"), last), two.FindBack([]u8("needle"), 65535))
+    }
     if e.Find([]u8("needle"), 0) != 65535 || e.Find([]u8("needle"), 66000) != 65535 || e.Find([]u8("nothing"), 5) != -1 {
         t.Errorf("%v %v %v", e.Find([]u8("needle"), 0), e.Find([]u8("needle"), 66000), e.Find([]u8("nothing"), 5))
     }

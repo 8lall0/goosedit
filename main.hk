@@ -83,8 +83,11 @@ struct View {
     ed     edit.Editor
     glyphs Glyphs
     quads  []gpu.Quad
-    honk   bool // the text is Honk: color it
-    states []u8 // the syntax state before each line, as far as looked at
+    asking bool   // the bar for finding is open
+    query  string // what is looked for
+    lost   bool   // it is nowhere
+    honk   bool   // the text is Honk: color it
+    states []u8   // the syntax state before each line, as far as looked at
     spans  []syntax.Span
     top    f64 // the pixel of the text at the window's top
     goal   f64 // where top is moving to
@@ -298,6 +301,17 @@ func (v mut View) build(out mut gpu.Gpu) bool {
         let size = max(h * h / (end + h), 32.0)
         v.box(w - 9.0, (h - size) * v.top / end, 7.0, size, Bar)
     }
+    if v.asking {
+        let y = h - v.lineH - 10.0
+        v.box(0.0, y, w, v.lineH + 10.0, Now)
+        truncate(mut v.spans, 0)
+        let mut ask = "Find: " + v.query
+        if v.lost {
+            ask += "   (not found)"
+        }
+        v.text([]u8(ask), Pad, y + 5.0, w, Ink, mut out)
+        v.box(Pad + f64(edit.Width([]u8("Find: " + v.query))) * v.cell, y + 5.0, 2.0, v.lineH, Caret)
+    }
     return whole
 }
 
@@ -372,6 +386,10 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     let ctrl = mods & x11.Control != 0
     let page = max(i64(f64(a.out.H) / a.view.lineH) - 2, 1)
     let mut note = ""
+    if a.view.asking && !ctrl {
+        a.ask(sym, mods, typed)
+        return
+    }
     match sym {
         x11.Left {
             a.view.ed.Move(pick(ctrl, edit.Motion.WordLeft, edit.Motion.Left), extend)
@@ -412,6 +430,11 @@ func (a mut App) key(sym i64, mods i64, typed string) {
         x11.Escape {
             a.view.ed.Single()
         }
+        x11.F3 {
+            a.view.asking = true
+            a.ask(sym, mods, typed)
+            return
+        }
         else {
             if ctrl {
                 match sym {
@@ -427,6 +450,16 @@ func (a mut App) key(sym i64, mods i64, typed string) {
                     }
                     'd' {
                         a.view.ed.Next()
+                    }
+                    'f' {
+                        let b = a.view.ed.Selected()
+                        let s, serr = string(b)
+                        if len(b) > 0 && len(b) < 200 && serr == error.No && !strings.Contains(s, "\n") {
+                            a.view.query = s
+                        }
+                        a.view.asking = true
+                        a.view.lost = false
+                        return
                     }
                     'c', 'x' {
                         let b = a.view.ed.Selected()
@@ -470,6 +503,51 @@ func (a mut App) key(sym i64, mods i64, typed string) {
     a.view.show(f64(a.out.H))
 }
 
+// find selects the next place of what is asked for from the place at on, or
+// the one before it.
+func (a mut App) find(at i64, back bool) {
+    let what = []u8(a.view.query)
+    let mut to = -1
+    if back {
+        to = a.view.ed.FindBack(what, at)
+    } else {
+        to = a.view.ed.Find(what, at)
+    }
+    a.view.lost = to < 0 && len(what) > 0
+    if to >= 0 {
+        a.view.ed.Select(to, to + len(what))
+        a.view.show(f64(a.out.H) - a.view.lineH - 10.0) // above the bar
+    }
+}
+
+// ask takes a key while the bar for finding is open.
+func (a mut App) ask(sym i64, mods i64, typed string) {
+    let s = a.view.ed.Sels[0]
+    match sym {
+        x11.Escape {
+            a.view.asking = false
+        }
+        x11.Return, x11.Enter, x11.F3 {
+            if mods & x11.Shift != 0 {
+                a.find(s.From(), true)
+            } else {
+                a.find(s.To(), false)
+            }
+        }
+        x11.BackSpace {
+            let _, n = utf8.DecodeLastRuneInString(a.view.query)
+            a.view.query = clone(a.view.query[:len(a.view.query) - n])
+            a.find(s.From(), false)
+        }
+        else {
+            if typed != "" {
+                a.view.query += typed
+                a.find(s.From(), false)
+            }
+        }
+    }
+}
+
 func pick(first bool, a edit.Motion, b edit.Motion) edit.Motion {
     if first {
         return a
@@ -503,6 +581,14 @@ func (a mut App) take(e x11.Event) {
             a.view.ed.Settle()
         }
         x11.Event.Paste(b) {
+            if a.view.asking {
+                let line, _, _ = bytes.Cut(b, []u8("\n"))
+                let text, err = string(line)
+                if err == error.No {
+                    a.ask(0, 0, text)
+                }
+                return
+            }
             a.view.ed.Insert(b)
             a.name("")
             a.view.show(f64(a.out.H))

@@ -75,6 +75,7 @@ let Down = 0xff54
 let PageUp = 0xff55
 let PageDown = 0xff56
 let End = 0xff57
+let F3 = 0xffc0
 
 // Window is a window; its connection to the server closes with the program.
 struct Window {
