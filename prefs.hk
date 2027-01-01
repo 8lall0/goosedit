@@ -2,8 +2,8 @@ module main
 
 import "fmt"
 import "slices"
-import "ui"
-import "window"
+import "github.com/8lall0/ui"
+import "github.com/8lall0/ui/window"
 
 // Prefs is the box of the settings.
 struct Prefs {

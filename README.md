@@ -19,6 +19,7 @@ Vulkan, xcb, xkbcommon and xkbcommon-x11 (on Debian and Ubuntu: `libvulkan-dev
 libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`; on Arch: `vulkan-icd-loader
 libxcb libxkbcommon-x11`).
 
+    honk mod download
     honk build -o goosedit .
     ./goosedit [FOLDER] [FILE]...
 
@@ -84,17 +85,15 @@ GOOSEDIT_HONK.
 
 ## How it is made
 
-- `ui/` draws lists, fields and text, and finds what was clicked: the start of a
-  UI library for Honk. `check/try.sh` uses the editor with keys and clicks.
-- `font/` reads TrueType fonts and draws their glyphs, `text/` holds the file, `edit/`
-  changes it (carets, selections, undo),
-  `syntax/` colors it, `tree/` lists a folder, `search/` looks through it
-  for a `pattern/`, `settings/` reads the settings,
-  `run/` runs programs,
-  `files/` makes, renames and deletes, `watch/` notices other programs' changes, `problems/` talks to
+- The window, the drawing with Vulkan, the fonts, the lists and fields, and the
+  text being edited (carets, selections, undo) are
+  [ui](https://github.com/8lall0/ui), a library for Honk programs that came out
+  of goosedit. `check/try.sh` uses the editor with keys and clicks.
+- `syntax/` colors the text, `tree/` lists a folder, `search/` looks through it,
+  `settings/` reads the settings, `run/` runs programs, `files/` makes, renames and
+  deletes, `watch/` notices other programs' changes, `problems/` talks to
   `honk lsp`: ordinary Honk.
-- `gpu/` (Vulkan), `window/` and `files/` call C: the parts Honk cannot check. `python3 check/layouts.py HEADERS` compares gpu's structs with Vulkan's
-  headers; `sh gpu/shaders.sh` compiles the shaders.
+- `files/` and ui's `gpu` and `window` call C: the parts Honk cannot check.
 - `GOOSEDIT_STATS=1` scrolls by itself and prints times, `GOOSEDIT_CHECK=1` turns
   on Vulkan's validation layer, `GOOSEDIT_FONT` names a font file.
 

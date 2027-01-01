@@ -1,7 +1,7 @@
 // goosedit: a text editor.
 module main
 
-import "edit"
+import "github.com/8lall0/ui/edit"
 import "encoding/json"
 import "bytes"
 import "errors"
@@ -12,7 +12,7 @@ import "os"
 import "os/exec"
 import "os/signal"
 import "path/filepath"
-import "pattern"
+import "github.com/8lall0/ui/pattern"
 import "goose"
 import "keep"
 import "problems"
@@ -23,14 +23,14 @@ import "slices"
 import "strconv"
 import "strings"
 import "syntax"
-import "text"
+import "github.com/8lall0/ui/text"
 import "thread"
 import "time"
 import "tree"
-import "ui"
+import "github.com/8lall0/ui"
 import "unicode/utf8"
 import "watch"
-import "window"
+import "github.com/8lall0/ui/window"
 
 // save writes the text to a new file beside name and puts it in its place, so
 // that name holds the old text or the new one, never a part.

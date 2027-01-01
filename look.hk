@@ -2,7 +2,7 @@ module main
 
 import "goose"
 import "math"
-import "ui"
+import "github.com/8lall0/ui"
 
 // Code is the colors of a program's text, 0xAABBGGRR.
 struct Code {

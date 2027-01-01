@@ -2,20 +2,20 @@
 module main
 
 import "bytes"
-import "edit"
+import "github.com/8lall0/ui/edit"
 import "fmt"
 import "math"
 import "path/filepath"
-import "pattern"
+import "github.com/8lall0/ui/pattern"
 import "problems"
 import "strings"
 import "time"
 import "syntax"
 import "tree"
-import "ui"
+import "github.com/8lall0/ui"
 import "unicode"
 import "unicode/utf8"
-import "window"
+import "github.com/8lall0/ui/window"
 
 // what Alt+C, Alt+W and Alt+R turn on and off, in pattern.How's order
 let Hows = [3]string{"Aa", "word", ".*"}

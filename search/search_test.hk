@@ -3,7 +3,7 @@ module search
 import "fmt"
 import "os"
 import "path/filepath"
-import "pattern"
+import "github.com/8lall0/ui/pattern"
 import "strings"
 import "testing"
 

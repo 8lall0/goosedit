@@ -5,14 +5,6 @@ dir files {
     allow c
 }
 
-dir gpu {
-    allow c
-}
-
-dir window {
-    allow c
-}
-
 link vulkan {
     os linux
 }
@@ -39,4 +31,8 @@ link user32 {
 
 link shell32 {
     os windows
+}
+
+require github.com/8lall0/ui v0.0.1 {
+    allow c
 }

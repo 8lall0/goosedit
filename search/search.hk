@@ -4,7 +4,7 @@ module search
 import "bytes"
 import "os"
 import "path/filepath"
-import "pattern"
+import "github.com/8lall0/ui/pattern"
 
 // Hit is a line that has the text.
 struct Hit {
